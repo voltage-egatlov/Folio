@@ -1,0 +1,5 @@
+.agent-logbook.md
+.agent-logbook.lock
+.claude/worktrees/
+.env*
+.DS_Store
