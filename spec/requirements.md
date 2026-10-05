@@ -56,6 +56,7 @@ Legend: **[G]** = Ghostty already does this today, **[✗G]** = Ghostty can't.
 | R6 | Long build/deploy/log output folds to its result, expandable | ✗G | 1,594 Bash calls |
 | R7 | `/compact` summaries shown as a short readable document | ✗G | Summaries ran 12–18K chars |
 | R8 | Hook errors and noise collapse to one line, expandable | ✗G | One 11K-char error dump |
+| R9 | **Change cards instead of diffs.** Each edited file shows a plain-language card with what the file is for, what was added, removed or changed (name, inputs, outputs, side effects), and what it means (behaviour change, what could break, any action needed: migration, env var, redeploy, manual test). Group mechanical edits into one line. Raw diff is one click away, hidden by default. | ✗G (Claude Code always prints the diff; there's no setting to hide it) | "I don't really care what the actual code being changed is" |
 
 ### Juggling sessions
 | # | Requirement | Ghostty | Evidence |
@@ -80,6 +81,9 @@ Legend: **[G]** = Ghostty already does this today, **[✗G]** = Ghostty can't.
 ### Claude behaviour (outside the app, already configured)
 - Short, plain replies under ~80 words, novel-style paragraphs —
   `~/.claude/CLAUDE.md`.
+- Change summaries instead of code in final replies (the text half of R9) —
+  `~/.claude/CLAUDE.md`. Folio's job is the visual half: hiding the diffs
+  Claude Code still prints, and showing cards in their place.
 
 ## 4. Architecture sketch (not final)
 
@@ -130,7 +134,7 @@ Legend: **[G]** = Ghostty already does this today, **[✗G]** = Ghostty can't.
 | Reader panel / book typography (R1–R3) | SwiftUI/AttributedString — good | Same as libghostty | Same | **Easiest** — full CSS typography |
 | Fits owner's skills (Swift/iOS) | Yes (plus some Zig build pain) | Yes | **Yes** | Partly (web yes, Rust no) |
 | Native Mac feel | Yes | Yes | Yes | No |
-| Main risk | Build/API churn eats time | Licence terms, upstream divergence, cmux's design choices | Rendering speed during long build logs | Non-native feel, memory |
+| Main risk | Build/API churn eats time | GPL-3.0-or-later (fine for personal use; distributing a fork means open-sourcing it — the cmux *server* parts are BUSL), upstream divergence, cmux's design choices | Rendering speed during long build logs | Non-native feel, memory |
 
 **Recommendation.** cmux already covers a large part of the "juggling
 sessions" requirements (S1, S5, part of S2), runs on the best engine, and reads
@@ -139,7 +143,7 @@ the existing Ghostty config. Folio's real addition is the reading layer
 
 1. **Try cmux as-is first** for a week — it may cover enough of S1/S5 that
    Folio becomes "cmux + a reader panel".
-2. **Then fork it** (after checking its licence) and add the reader panel
+2. **Then fork it** (app is GPL-3.0-or-later — fine for personal use) and add the reader panel
    and task tray, rather than rebuilding the session chrome.
 3. **Fallback:** if forking doesn't work out, build fresh on **SwiftTerm**
    for the fastest prototype, and swap to libghostty later if rendering
