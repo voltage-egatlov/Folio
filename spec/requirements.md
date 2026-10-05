@@ -41,6 +41,22 @@ renders gappy; `adjust-cell-width` only narrows all cells). Moving reading out
 to a typeset panel, and status into native chrome, sidesteps that limit while
 keeping 100% of Claude Code's features.
 
+## 2a. Folio plugin v0.1 (built 2026-10-05)
+
+Claude Code's own plugin API (function hooks, `plugin/`) turned out to cover
+much of this without a separate app. Running inside cmux, v0.1 delivers:
+
+| Req | How |
+|---|---|
+| R2, R3 | Every reply is redrawn at an 88-column measure, centered, with first-line paragraph indents |
+| R9 | Edit/Write results show a three-line card (For / Changed / Means) written by Haiku in the background; `/folio code` brings diffs back |
+| R6 | Command output over 8 lines folds to its last line plus a count; `/folio logs` unfolds |
+| S1, S2 | Status line and the cmux sidebar (`cmux set-status folio …`) show what Claude is doing now, then "Done · Ns · waiting for you" |
+| I5 | The same message sent twice within 15 s is dropped once |
+
+Still open: R1 (serif type — impossible inside any terminal grid), R7, R8,
+S3, S4, S6, I1–I3. The separate Mac app in §2 remains the route for R1.
+
 ## 3. Requirements
 
 Legend: **[G]** = Ghostty already does this today, **[✗G]** = Ghostty can't.

@@ -3,3 +3,5 @@
 .claude/worktrees/
 .env*
 .DS_Store
+plugin/.claude-plugin/types/
+plugin/tsconfig.json

@@ -1,0 +1,224 @@
+import { atom, memberOf, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Card } from '../types'
+import { MEASURE, baseName, clip, countChanges, indentParagraphs, parseSummary } from './prose'
+
+// Folio v0.1: the Folio requirements Claude Code's own plugin API can meet.
+// R2/R3 capped, indented replies · R9 change cards · R6 folded logs ·
+// S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard.
+
+const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
+const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
+const showLogs = atom({ plugin: 'folio', key: 'showLogs' } as const, false)
+
+const EDIT_TOOLS = ['Edit', 'Write']
+const LOG_FOLD_AT = 8
+const DUPLICATE_WINDOW_MS = 15_000
+
+const SUMMARY_SYSTEM = `You describe one code edit for a product owner who never reads code.
+Reply with exactly three lines, plain everyday words, no code, no markdown:
+For: what this file is for (max 12 words)
+Changed: what was added, removed or changed — name each function, type, setting or endpoint, its inputs, what it returns or does, and side effects like database writes, network calls or UI changes (max 40 words)
+Means: how the app now behaves differently for its users, what else could break, and anything the owner must do (migration, env var, redeploy, manual test); say "nothing to do" if so (max 35 words)`
+
+// Module variables reset on reload; none of them is drawn from.
+let cmuxCli: string | undefined
+let cmuxWorkspace: string | undefined
+let lastStatus = ''
+let turnStartedAt = 0
+let lastPrompt = { text: '', at: 0 }
+
+/** Shows what Claude is doing in the status line and, inside cmux, the sidebar. */
+function setStatus($: EngineInterface, text: string | undefined) {
+  $.ui.status(text)
+  const label = text ?? 'Idle'
+  if (!cmuxCli || !cmuxWorkspace || label === lastStatus) return
+  lastStatus = label
+  void $.process
+    .run([cmuxCli, 'set-status', 'folio', label, '--workspace', cmuxWorkspace], { timeoutMs: 3000 })
+    .catch(() => undefined)
+}
+
+/** Asks a small model for the three-line card of one edit and stores it. */
+async function summarize($: EngineInterface, id: string, file: string, change: string) {
+  const cell = memberOf(cards, { requestId: id })
+  const answer = await $.model.complete({
+    model: 'haiku',
+    system: SUMMARY_SYSTEM,
+    prompt: `File: ${file}\n\n${clip(change, 8000)}`,
+    maxTokens: 400,
+    effort: 'low',
+    timeoutMs: 30_000,
+  })
+  const fields = answer.isAnswered ? parseSummary(answer.text) : {}
+  const isUsable = fields.changed !== undefined
+  const status: Card['status'] = isUsable ? 'done' : 'failed'
+  await update($, cell, card => (card ? { ...card, ...fields, status } : card))
+}
+
+/** Stores a pending card for one edit, then summarizes it outside the dispatch. */
+async function startCard($: EngineInterface, id: string, file: string, result: unknown, change: string) {
+  const patch = (result as { structuredPatch?: { lines: string[] }[] } | undefined)?.structuredPatch ?? []
+  const card: Card = { status: 'pending', file, ...countChanges(patch) }
+  await update($, memberOf(cards, { requestId: id }), () => card)
+  // A timer, so the edit isn't held up waiting on the summary.
+  $.clock.after(1, () => void summarize($, id, file, change).catch(() => undefined))
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    cmuxCli = await $.env.get('CMUX_BUNDLED_CLI_PATH')
+    cmuxWorkspace = await $.env.get('CMUX_WORKSPACE_ID')
+    await $.command.register({
+      name: 'folio',
+      description: 'Folio: "/folio code" or "/folio logs" toggles showing raw diffs or full logs',
+    })
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'folio' }, async ($, e) => {
+    const what = e.args.trim()
+    if (what === 'code') {
+      await update($, showCode, isOn => !isOn)
+      return { text: (await read($, showCode)) ? 'Showing code diffs.' : 'Showing change cards.' }
+    }
+    if (what === 'logs') {
+      await update($, showLogs, isOn => !isOn)
+      return { text: (await read($, showLogs)) ? 'Showing full logs.' : 'Folding long logs.' }
+    }
+    return { text: 'Use "/folio code" to toggle code diffs, or "/folio logs" to toggle full logs.' }
+  })
+
+  // ---- I5: duplicate-send guard ------------------------------------------
+  on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'composer') {
+      const now = await $.clock.now()
+      const isRepeat = e.text.trim() !== '' && e.text === lastPrompt.text && now - lastPrompt.at < DUPLICATE_WINDOW_MS
+      // A repeat is dropped once; sending it again goes through.
+      lastPrompt = isRepeat ? { text: '', at: 0 } : { text: e.text, at: now }
+      if (isRepeat) return { drop: 'Folio: that was the same message twice in a row, so it was skipped. Send it again to force it.' }
+      turnStartedAt = now
+      setStatus($, 'Working…')
+    }
+
+    return next(e)
+  })
+
+  // ---- S1/S2: live "currently doing" status --------------------------------
+  on('tool.call', async ($, e, next) => {
+    const input = e as unknown as Record<string, unknown>
+    const file = typeof input.file_path === 'string' ? baseName(input.file_path) : ''
+    const doing =
+      e.tool === 'Edit' || e.tool === 'Write'
+        ? `Editing ${file}`
+        : e.tool === 'Read'
+          ? `Reading ${file}`
+          : e.tool === 'Bash'
+            ? clip(String(input.description ?? input.command ?? 'Running a command'), 48)
+            : e.tool === 'Agent'
+              ? 'Running a helper agent'
+              : clip(String(e.tool).replace(/^mcp__[^_]+__/, ''), 40)
+    setStatus($, doing)
+
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const seconds = turnStartedAt ? Math.round(((await $.clock.now()) - turnStartedAt) / 1000) : 0
+    setStatus($, seconds ? `Done · ${seconds}s · waiting for you` : 'Waiting for you')
+
+    return next(e)
+  })
+
+  // ---- R9: change cards instead of diffs -----------------------------------
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError && e.tool_use_id) {
+      await startCard($, e.tool_use_id, e.file_path, ran.result, `Before:\n${e.old_string}\n\nAfter:\n${e.new_string}`)
+    }
+    return ran
+  })
+
+  on('tool.call', { tool: 'Write' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError && e.tool_use_id) {
+      const result = ran.result as { structuredPatch?: { lines: string[] }[]; type?: string } | undefined
+      const change =
+        result?.type === 'create'
+          ? `New file:\n${e.content}`
+          : `Diff:\n${(result?.structuredPatch ?? []).flatMap(h => h.lines).join('\n')}`
+      await startCard($, e.tool_use_id, e.file_path, ran.result, change)
+    }
+    return ran
+  })
+
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    const { tool } = e.props
+    if (e.props.isErrored) return next(e)
+
+    if (EDIT_TOOLS.includes(tool)) {
+      const card = await read($, memberOf(cards, e))
+      if (!card || (await read($, showCode))) return next(e)
+
+      const { Box, Text } = $.ui.resolve(e)
+      const width = Math.min(MEASURE, (e.viewport?.columns ?? MEASURE) - 6)
+      const stats = `+${card.added} −${card.removed} lines · "/folio code" shows the code`
+
+      return (
+        <Box flexDirection="column" width={width}>
+          {card.status === 'pending' && <Text dimColor>Summarizing this change…</Text>}
+          {card.status === 'failed' && <Text dimColor>No summary available for this change.</Text>}
+          {card.purpose && <Text><Text bold>For </Text>{card.purpose}</Text>}
+          {card.changed && <Text><Text bold>Changed </Text>{card.changed}</Text>}
+          {card.means && <Text><Text bold>Means </Text>{card.means}</Text>}
+          <Text dimColor>{stats}</Text>
+        </Box>
+      )
+    }
+
+    // ---- R6: fold long command output to its last line -------------------
+    if (tool === 'Bash') {
+      if (await read($, showLogs)) return next(e)
+      const output = e.props.output as { stdout?: string; stderr?: string } | undefined
+      const text = `${output?.stdout ?? ''}\n${output?.stderr ?? ''}`.trim()
+      const lines = text.split('\n').filter(line => line.trim() !== '')
+      if (lines.length <= LOG_FOLD_AT) return next(e)
+
+      const { Box, Text } = $.ui.resolve(e)
+      const width = Math.min(MEASURE, (e.viewport?.columns ?? MEASURE) - 6)
+
+      return (
+        <Box flexDirection="column" width={width}>
+          <Text wrap="truncate-end">{lines[lines.length - 1]}</Text>
+          <Text dimColor>{lines.length} lines folded · "/folio logs" shows them all</Text>
+        </Box>
+      )
+    }
+
+    return next(e)
+  })
+
+  // ---- R2/R3: replies at a reading measure, with indented paragraphs --------
+  on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    const text = indentParagraphs(e.props.text)
+    if (text.length > 10_000) return next(e)
+
+    const { Box, Text, Markdown } = $.ui.resolve(e)
+    const columns = e.viewport?.columns ?? MEASURE + 2
+    const width = Math.max(20, Math.min(MEASURE, columns - 2))
+    const margin = Math.max(0, Math.floor((columns - width - 2) / 2))
+
+    return (
+      <Box flexDirection="row" marginLeft={margin}>
+        <Box width={2} flexShrink={0}>
+          <Text>{e.props.isFirstOfReply ? '● ' : '  '}</Text>
+        </Box>
+        <Box width={width} flexDirection="column">
+          <Markdown text={text} />
+        </Box>
+      </Box>
+    )
+  })
+}

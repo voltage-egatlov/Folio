@@ -1,0 +1,129 @@
+import { describe, expect, mock, test } from 'claude-code/testing'
+
+import type { RenderElement } from 'claude-code'
+
+import { countChanges, indentParagraphs, parseSummary } from '../hooks/prose'
+
+const EM3 = '   '
+const SURFACES = ['terminal', 'desktop'] as const
+
+describe('prose helpers', () => {
+  test('indents prose paragraphs but not lists, headings or code', async () => {
+    const out = indentParagraphs('One.\nstill one.\n\n- item\n\n# Head\n\n```\ncode\n```\n\nTwo.')
+    expect(out).toBe(`${EM3}One.\nstill one.\n\n- item\n\n# Head\n\n\`\`\`\ncode\n\`\`\`\n\n${EM3}Two.`)
+  })
+
+  test('leaves already-indented paragraphs alone', async () => {
+    expect(indentParagraphs(`${EM3}Already.`)).toBe(`${EM3}Already.`)
+  })
+
+  test('counts patch lines and parses a summary', async () => {
+    expect(countChanges([{ lines: ['+a', '+b', '-c', ' d'] }])).toEqual({ added: 2, removed: 1 })
+    expect(parseSummary('For: login screen\nChanged: added signIn(email)\nMeans: nothing to do')).toEqual({
+      purpose: 'login screen',
+      changed: 'added signIn(email)',
+      means: 'nothing to do',
+    })
+  })
+})
+
+describe('reading measure', () => {
+  test('draws replies indented and capped', async $ => {
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({
+        plugin: 'folio',
+        surface,
+        component: 'AssistantMessage',
+        props: { text: 'Hello there.\n\nSecond paragraph.', isFirstOfReply: true },
+        viewport: { columns: 160, rows: 40 },
+      })
+      const markdown = await ui.find({ type: 'Markdown' })
+      expect(markdown?.props.text).toBe(`${EM3}Hello there.\n\n${EM3}Second paragraph.`)
+      await ui.unmount()
+    }
+  })
+})
+
+describe('folded logs', () => {
+  test('folds long command output to its last line', async $ => {
+    const stdout = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n')
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({
+        plugin: 'folio',
+        surface,
+        component: 'ToolResult',
+        props: { tool_use_id: 't1', tool: 'Bash', output: { stdout, stderr: '', interrupted: false }, isErrored: false },
+      })
+      expect(await ui.find({ text: /20 lines folded/ })).toBeDefined()
+      expect(await ui.find({ text: 'line 20' })).toBeDefined()
+      await ui.unmount()
+    }
+  })
+
+  test('leaves short output to the engine', async ($, on) => {
+    on('ui.render', ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return h(Text, {}, 'engine drawing') as RenderElement
+    })
+    const ui = await $.ui.mount({
+      plugin: 'folio',
+      surface: 'terminal',
+      component: 'ToolResult',
+      props: { tool_use_id: 't2', tool: 'Bash', output: { stdout: 'ok', stderr: '', interrupted: false }, isErrored: false },
+    })
+    expect(await ui.find({ text: /folded/ })).toBeUndefined()
+    expect(await ui.find({ text: 'engine drawing' })).toBeDefined()
+    await ui.unmount()
+  })
+})
+
+describe('change cards', () => {
+  test('an edit shows a card in place of the diff', async ($, on) => {
+    on('tool.call', { tool: 'Edit' }, () => ({
+      result: {
+        filePath: '/app/Login.swift',
+        oldString: 'a',
+        newString: 'b',
+        originalFile: 'a',
+        structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-a', '+b'] }],
+        userModified: false,
+        replaceAll: false,
+      },
+    }))
+
+    await $.tool.call({
+      tool: 'Edit',
+      tool_use_id: 'edit-1',
+      file_path: '/app/Login.swift',
+      old_string: 'a',
+      new_string: 'b',
+    } as never)
+
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({
+        plugin: 'folio',
+        surface,
+        component: 'ToolResult',
+        requestId: 'edit-1',
+        props: { tool_use_id: 'edit-1', tool: 'Edit', output: {}, isErrored: false },
+      })
+      expect(await ui.find({ text: /\+1 −1 lines/ })).toBeDefined()
+      await ui.unmount()
+    }
+  })
+})
+
+describe('duplicate-send guard', () => {
+  test('drops the same message sent twice in a row, once', async ($, on) => {
+    mock.clock(on, { now: 1000 })
+    on('prompt.submit', ($, e) => ({ text: e.text }))
+    const prompt = { text: 'push it', wait: false, origin: { kind: 'composer' } } as never
+    const first = await $.prompt.submit(prompt)
+    const second = await $.prompt.submit(prompt)
+    const third = await $.prompt.submit(prompt)
+
+    expect(first.drop).toBeUndefined()
+    expect(second.drop).toBeDefined()
+    expect(third.drop).toBeUndefined()
+  })
+})

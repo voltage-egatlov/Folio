@@ -1,0 +1,7 @@
+{
+  "name": "folio",
+  "version": "0.1.0",
+  "description": "Reading-first Claude Code: capped, indented replies; plain-language change cards instead of diffs; folded logs; live status; duplicate-send guard",
+  "author": { "name": "Tej Chhabra" },
+  "types": "./types/index.d.ts"
+}
