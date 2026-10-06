@@ -103,3 +103,32 @@ export function foldHookErrors(text: string): { text: string; errors: string[] }
   if (errors.length) kept.push('"/folio hooks" shows the full error')
   return { text: kept.join('\n'), errors }
 }
+
+const PASTE_FOLD_CHARS = 1000
+const PASTE_FOLD_LINES = 15
+
+/**
+ * A long prompt (usually a paste) as its first line, a count of what's folded,
+ * and its last line, where a question typed after a paste tends to sit.
+ * Undefined when the prompt is short enough to show whole.
+ */
+export function foldPaste(text: string): { head: string; folded: number; chars: number; tail?: string } | undefined {
+  const lines = text.split('\n').filter(line => line.trim() !== '')
+  if (text.length <= PASTE_FOLD_CHARS && lines.length <= PASTE_FOLD_LINES) return undefined
+  const head = lines[0] ?? ''
+  const tail = lines.length > 1 ? lines[lines.length - 1] : undefined
+  return { head, tail, folded: Math.max(0, lines.length - (tail ? 2 : 1)), chars: text.length }
+}
+
+/** "3.5K chars" style size for folded text. */
+export function charCount(chars: number): string {
+  return chars < 1000 ? `${chars} chars` : `${(chars / 1000).toFixed(1).replace(/\.0$/, '')}K chars`
+}
+
+/** The fenced code blocks in a reply, each without its fences. */
+export function codeBlocks(markdown: string): string[] {
+  const blocks: string[] = []
+  const fence = /^\s*(```|~~~)[^\n]*\n([\s\S]*?)^\s*\1\s*$/gm
+  for (let match = fence.exec(markdown); match; match = fence.exec(markdown)) blocks.push((match[2] ?? '').replace(/\n$/, ''))
+  return blocks
+}

@@ -59,8 +59,10 @@ much of this without a separate app. Running inside cmux, v0.1 delivers:
 | R7 (v0.3) | After a compaction, Haiku rewrites the 12–18K-char summary as a ≤180-word brief (Where things stand / Done / Next / Needs you). It sits at the top of the reader, open until the next prompt, then folded; a manual `/compact` opens the reader. `/folio brief` prints it. Kept beside the page as `reader-<workspace>-brief.md` |
 | R8 (v0.4) | Slash-command output (where hook failures land, e.g. after `/compact`) is redrawn with each `<Event> [cmd] failed:` dump folded to one ⚠ line naming the event, script and reason; `/folio hooks` prints the last ones in full. Hook errors printed elsewhere in the transcript have no plugin render point yet |
 | S3 (v0.5) | Ten minutes after a prompt with no new one, a "Since you left" box shows above the prompt and at the top of the reader: when you left, when Claude finished and after how many replies, files edited, task progress, the first sentence of the last reply. Goes on the next prompt or Dismiss. Kept in host state, so it survives plugin reloads; not across a full restart or `--resume` yet |
+| I2 (v0.6) | A prompt over 1,000 chars or 15 lines draws as its first line, "▸ N more lines folded · 3.5K chars", and its last line (where a question after a paste sits); ctrl+o shows it whole. The model still gets all of it |
+| I3 (v0.6) | Reply blocks over 300 chars or with code get dim "copy" / "copy code" buttons (click) in the terminal; the reader has "Copy reply" and a Copy button on each code block. Stock `/copy` also exists. No true single-key shortcut: plugin key chords only bind to existing engine actions |
 
-Still open: S6, I1–I3. R1 no longer needs the separate app:
+Still open: S6 (deferred), I1 (partial: no inline images in a terminal plugin). R1 no longer needs the separate app:
 cmux's browser pane gives full CSS typography beside the terminal.
 
 Findings from building v0.2:

@@ -185,6 +185,11 @@ a { color: var(--accent); }
 .tray li.in_progress { color: var(--accent); }
 .away { border: 1px solid var(--accent); border-radius: 8px; padding: 12px 16px; margin-bottom: 32px; }
 .away p { text-indent: 0; margin: .3em 0 0; }
+.copy { font: 13px/1 -apple-system, sans-serif; color: var(--dim); background: none; border: 1px solid var(--rule); border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+.copy:hover { color: var(--ink); }
+pre { position: relative; }
+pre .copy { position: absolute; top: 8px; right: 8px; }
+.reply-copy { margin-top: 12px; }
 .brief { border-left: 2px solid var(--accent); padding: 4px 0 4px 18px; margin-bottom: 32px; }
 .brief summary { color: var(--dim); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; margin-bottom: 10px; }
 </style></head>
@@ -193,7 +198,42 @@ a { color: var(--accent); }
 ${away}
 ${tray}
 ${brief}
+<article id="reply">
 ${body}
-</main></body></html>
+</article>
+${input.reply.trim() ? '<button class="copy reply-copy" data-copy="reply">Copy reply</button>' : ''}
+</main>
+<script>
+// One-click copy: the whole reply, or one code block.
+function copyText(text, button) {
+  const done = () => { button.textContent = 'Copied'; setTimeout(() => (button.textContent = button.dataset.label), 1200) }
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(done, () => fallback(text, done))
+  fallback(text, done)
+}
+function fallback(text, done) {
+  const area = document.createElement('textarea')
+  area.value = text
+  document.body.appendChild(area)
+  area.select()
+  document.execCommand('copy')
+  area.remove()
+  done()
+}
+document.querySelectorAll('#reply pre').forEach(pre => {
+  const button = document.createElement('button')
+  button.className = 'copy'
+  button.textContent = 'Copy'
+  pre.appendChild(button)
+})
+document.querySelectorAll('.copy').forEach(button => {
+  button.dataset.label = button.textContent
+  button.addEventListener('click', () => {
+    const pre = button.closest('pre')
+    const text = pre ? pre.firstChild.textContent : document.getElementById('reply').innerText
+    copyText(text, button)
+  })
+})
+</script>
+</body></html>
 `
 }

@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import type { RenderElement } from 'claude-code'
 
-import { countChanges, foldHookErrors, indentParagraphs, parseSummary } from '../hooks/prose'
+import { charCount, codeBlocks, countChanges, foldHookErrors, foldPaste, indentParagraphs, parseSummary } from '../hooks/prose'
 import { markdownToHtml, readerPage, sinceYouLeft, taskProgress } from '../hooks/reader'
 
 const EM3 = '   '
@@ -261,5 +261,62 @@ describe('since you left', () => {
     ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', ...band })
     expect(await ui.find({ text: /Since you left/ })).toBeUndefined()
     await ui.unmount()
+  })
+})
+
+describe('long pastes', () => {
+  const paste = ['Here is the log:', ...Array.from({ length: 40 }, (_, i) => `log line ${i}`), 'what broke?'].join('\n')
+
+  test('keeps the first and last lines and counts the rest', async () => {
+    expect(foldPaste('short question')).toBeUndefined()
+    expect(foldPaste(paste)).toEqual({ head: 'Here is the log:', tail: 'what broke?', folded: 40, chars: paste.length })
+    expect(charCount(3500)).toBe('3.5K chars')
+    expect(charCount(420)).toBe('420 chars')
+  })
+
+  test('a long prompt draws folded, and whole when expanded', async ($, on) => {
+    on('ui.render', ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return h(Text, {}, 'engine row') as RenderElement
+    })
+    const row = (isExpanded: boolean) =>
+      ({
+        plugin: 'folio',
+        surface: 'terminal',
+        component: 'UserMessage',
+        props: { text: paste, origin: { kind: 'composer' }, isExpanded },
+      }) as const
+    let ui = await $.ui.mount(row(false) as never)
+    expect(await ui.find({ text: /40 more lines folded/ })).toBeDefined()
+    expect(await ui.find({ text: /what broke\?/ })).toBeDefined()
+    await ui.unmount()
+    ui = await $.ui.mount(row(true) as never)
+    expect(await ui.find({ text: 'engine row' })).toBeDefined()
+    await ui.unmount()
+  })
+})
+
+describe('copy', () => {
+  test('finds the code blocks in a reply', async () => {
+    expect(codeBlocks('Run:\n\n```bash\nnpm test\n```\n\nthen\n\n~~~\na\nb\n~~~')).toEqual(['npm test', 'a\nb'])
+    expect(codeBlocks('no code')).toEqual([])
+  })
+
+  test('a reply with code gets copy buttons', async ($, on) => {
+    const ui = await $.ui.mount({
+      plugin: 'folio',
+      surface: 'terminal',
+      component: 'AssistantMessage',
+      props: { text: 'Run this:\n\n```\nnpm test\n```', isFirstOfReply: true },
+    })
+    expect(await ui.find({ text: 'copy' })).toBeDefined()
+    expect(await ui.find({ text: 'copy code' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('the reader page has copy buttons for the reply and its code', async () => {
+    const page = readerPage({ reply: 'Hi\n\n```\nx\n```', tasks: [], stamp: 'now' })
+    expect(page).toContain('Copy reply')
+    expect(page).toContain("querySelectorAll('#reply pre')")
   })
 })

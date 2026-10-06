@@ -2,7 +2,18 @@ import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Away, Card } from '../types'
-import { MEASURE, baseName, clip, countChanges, foldHookErrors, indentParagraphs, parseSummary } from './prose'
+import {
+  MEASURE,
+  baseName,
+  charCount,
+  clip,
+  codeBlocks,
+  countChanges,
+  foldHookErrors,
+  foldPaste,
+  indentParagraphs,
+  parseSummary,
+} from './prose'
 import { readerPage, sinceYouLeft, taskProgress } from './reader'
 import type { Task } from './reader'
 
@@ -11,7 +22,8 @@ import type { Task } from './reader'
 // S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard ·
 // R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar ·
 // R7 compaction summaries rewritten as a short brief in the reader ·
-// R8 hook-error dumps folded to one line each · S3 "since you left" marker.
+// R8 hook-error dumps folded to one line each · S3 "since you left" marker ·
+// I2 long pastes folded · I3 one-click copy of a reply or its code.
 
 const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
 const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
@@ -23,6 +35,8 @@ const LOG_FOLD_AT = 8
 const DUPLICATE_WINDOW_MS = 15_000
 // Gone this long after sending a prompt counts as having left.
 const AWAY_MS = 10 * 60_000
+// Reply blocks this long, or with code, get copy buttons.
+const COPY_FROM_CHARS = 300
 
 const SUMMARY_SYSTEM = `You describe one code edit for a product owner who never reads code.
 Reply with exactly three lines, plain everyday words, no code, no markdown:
@@ -86,6 +100,12 @@ async function markAway($: EngineInterface, leftAt: number) {
   if (!log || log.leftAt !== leftAt) return
   await update($, away, () => ({ ...log, isShown: true }))
   scheduleReader($)
+}
+
+/** Puts text on the clipboard and says so. */
+async function copy($: EngineInterface, text: string, surface?: string) {
+  const copied = await $.ui.copy({ text, surface: surface as never })
+  $.ui.toast(copied.isCopied ? 'Copied' : `Couldn't copy (${copied.reason})`)
 }
 
 async function refreshReader($: EngineInterface) {
@@ -447,12 +467,37 @@ export const register: Register = on => {
     )
   })
 
+  // ---- I2: a long paste folds to its first and last lines --------------------
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    if (e.props.isExpanded || e.props.origin.kind !== 'composer') return next(e)
+    const fold = foldPaste(e.props.text)
+    if (!fold) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const width = Math.min(MEASURE, (e.viewport?.columns ?? MEASURE) - 2)
+
+    return (
+      <Box flexDirection="column" width={width}>
+        <Text wrap="truncate-end">
+          <Text dimColor>{'❯ '}</Text>
+          {fold.head}
+        </Text>
+        <Text dimColor>
+          {'  ▸ '}
+          {fold.folded} more lines folded · {charCount(fold.chars)} in all · ctrl+o shows it
+        </Text>
+        {fold.tail && <Text wrap="truncate-end">{`  ${fold.tail}`}</Text>}
+      </Box>
+    )
+  })
+
   // ---- R2/R3: replies at a reading measure, with indented paragraphs --------
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const text = indentParagraphs(e.props.text)
     if (text.length > 10_000) return next(e)
 
-    const { Box, Text, Markdown } = $.ui.resolve(e)
+    const { Box, Button, Text, Markdown } = $.ui.resolve(e)
+    const code = codeBlocks(e.props.text)
     const columns = e.viewport?.columns ?? MEASURE + 2
     const width = Math.max(20, Math.min(MEASURE, columns - 2))
     const margin = Math.max(0, Math.floor((columns - width - 2) / 2))
@@ -464,6 +509,21 @@ export const register: Register = on => {
         </Box>
         <Box width={width} flexDirection="column">
           <Markdown text={text} />
+          {(e.props.text.length >= COPY_FROM_CHARS || code.length > 0) && (
+            <Box flexDirection="row">
+              <Button key="copy" label="copy" plain dimColor onPress={press => copy($, e.props.text, press.surface)} />
+              {code.length > 0 && <Text dimColor> · </Text>}
+              {code.length > 0 && (
+                <Button
+                  key="copy-code"
+                  label={code.length === 1 ? 'copy code' : `copy ${code.length} code blocks`}
+                  plain
+                  dimColor
+                  onPress={press => copy($, code.join('\n\n'), press.surface)}
+                />
+              )}
+            </Box>
+          )}
         </Box>
       </Box>
     )
