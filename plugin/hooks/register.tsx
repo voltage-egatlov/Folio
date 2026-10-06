@@ -96,6 +96,20 @@ async function changeTasks($: EngineInterface, change: (current: Task[]) => Task
   scheduleReader($)
 }
 
+/**
+ * After a reload the module forgets everything: picks the reader pane back up
+ * if it is still open, and the last reply back out of the conversation.
+ */
+async function restoreReader($: EngineInterface) {
+  const tree = await runCmux($, ['tree', '--workspace', cmuxWorkspace ?? ''])
+  readerSurface = /surface (surface:\d+) \[browser\] "Folio reader"/.exec(tree ?? '')?.[1]
+  const messages = await $.session.messages()
+  const reply = messages.findLast(message => message.role === 'assistant' && message.text.trim() !== '')
+  if (!reply) return
+  lastReply = reply.text
+  await refreshReader($)
+}
+
 /** Opens the reader as a split beside the terminal, or closes it if open. */
 async function toggleReader($: EngineInterface): Promise<string> {
   if (!cmuxCli || !cmuxWorkspace || !readerPath) return 'The reader needs cmux: open this session in cmux first.'
@@ -145,6 +159,7 @@ export const register: Register = on => {
     cmuxWorkspace = await $.env.get('CMUX_WORKSPACE_ID')
     const home = await $.env.get('HOME')
     readerPath = home && cmuxWorkspace ? `${home}/.claude/folio/reader-${cmuxWorkspace}.html` : undefined
+    if (readerPath) $.clock.after(1, () => void restoreReader($).catch(() => undefined))
     await $.command.register({
       name: 'folio',
       description: 'Folio: "/folio reader" opens the serif reader; "/folio code" or "/folio logs" shows raw diffs or full logs',
