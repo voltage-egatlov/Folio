@@ -1,6 +1,8 @@
 // The reader page: Claude's last reply, typeset in a serif face, plus a tray of
 // Claude's task list. Pure text helpers, no `$`, so tests can call them directly.
 
+import type { Away } from '../types'
+
 export type Task = { id: string; subject: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string }
 
 const EM_SPACES = /^ +/
@@ -107,6 +109,31 @@ export function taskProgress(tasks: readonly Task[]): { done: number; total: num
   return { done, total: tasks.length, label }
 }
 
+/**
+ * The "since you left" marker: when the person left, when Claude finished,
+ * what it touched, and the opening of its last reply. Plain lines, no markup.
+ */
+export function sinceYouLeft(away: Away, tasks: readonly Task[], time: (ms: number) => string): string[] {
+  const lines = [
+    away.finishedAt
+      ? `You left at ${time(away.leftAt)}. Claude finished at ${time(away.finishedAt)} after ${away.replies} ${away.replies === 1 ? 'reply' : 'replies'}.`
+      : `You left at ${time(away.leftAt)}. Claude is still working.`,
+  ]
+  if (away.files.length) {
+    const shown = away.files.slice(0, 3).join(', ')
+    const more = away.files.length > 3 ? ` and ${away.files.length - 3} more` : ''
+    lines.push(`Edited ${shown}${more}.`)
+  }
+  const progress = taskProgress(tasks)
+  if (progress) lines.push(`Tasks: ${progress.done} of ${progress.total} done.`)
+  const opening = away.lastReply.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim()
+  if (opening) {
+    const sentence = /^(.+?[.!?])(\s|$)/.exec(opening)?.[1] ?? opening
+    lines.push(`Last reply: ${sentence.length > 140 ? sentence.slice(0, 139) + '…' : sentence}`)
+  }
+  return lines
+}
+
 const MARKS = { completed: '✓', in_progress: '▸', pending: '○' } as const
 
 /**
@@ -118,7 +145,11 @@ export function readerPage(input: {
   tasks: readonly Task[]
   stamp: string
   brief?: { text: string; isNew: boolean }
+  away?: string[]
 }): string {
+  const away = input.away?.length
+    ? `<section class="away"><div class="label">Since you left</div>${input.away.map(line => `<p>${escape(line)}</p>`).join('')}</section>`
+    : ''
   const tray = input.tasks.length
     ? `<section class="tray"><div class="label">Tasks · ${taskProgress(input.tasks)?.done ?? 0} of ${input.tasks.length} done</div><ul>${input.tasks
         .map(task => `<li class="${task.status}"><span>${MARKS[task.status]}</span>${escape(task.subject)}</li>`)
@@ -152,11 +183,14 @@ a { color: var(--accent); }
 .tray li span { display: inline-block; width: 1.4em; color: var(--dim); }
 .tray li.completed { color: var(--dim); text-decoration: line-through; }
 .tray li.in_progress { color: var(--accent); }
+.away { border: 1px solid var(--accent); border-radius: 8px; padding: 12px 16px; margin-bottom: 32px; }
+.away p { text-indent: 0; margin: .3em 0 0; }
 .brief { border-left: 2px solid var(--accent); padding: 4px 0 4px 18px; margin-bottom: 32px; }
 .brief summary { color: var(--dim); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; margin-bottom: 10px; }
 </style></head>
 <body><main>
 <div class="stamp">${escape(input.stamp)}</div>
+${away}
 ${tray}
 ${brief}
 ${body}

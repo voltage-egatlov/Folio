@@ -58,8 +58,9 @@ much of this without a separate app. Running inside cmux, v0.1 delivers:
 | S2 (v0.2) | The same task list drives the cmux sidebar progress bar: done/total, labelled with the task in hand; cleared when all are done |
 | R7 (v0.3) | After a compaction, Haiku rewrites the 12–18K-char summary as a ≤180-word brief (Where things stand / Done / Next / Needs you). It sits at the top of the reader, open until the next prompt, then folded; a manual `/compact` opens the reader. `/folio brief` prints it. Kept beside the page as `reader-<workspace>-brief.md` |
 | R8 (v0.4) | Slash-command output (where hook failures land, e.g. after `/compact`) is redrawn with each `<Event> [cmd] failed:` dump folded to one ⚠ line naming the event, script and reason; `/folio hooks` prints the last ones in full. Hook errors printed elsewhere in the transcript have no plugin render point yet |
+| S3 (v0.5) | Ten minutes after a prompt with no new one, a "Since you left" box shows above the prompt and at the top of the reader: when you left, when Claude finished and after how many replies, files edited, task progress, the first sentence of the last reply. Goes on the next prompt or Dismiss. Kept in host state, so it survives plugin reloads; not across a full restart or `--resume` yet |
 
-Still open: S3, S6, I1–I3. R1 no longer needs the separate app:
+Still open: S6, I1–I3. R1 no longer needs the separate app:
 cmux's browser pane gives full CSS typography beside the terminal.
 
 Findings from building v0.2:

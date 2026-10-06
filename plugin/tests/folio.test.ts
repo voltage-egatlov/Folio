@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { RenderElement } from 'claude-code'
 
 import { countChanges, foldHookErrors, indentParagraphs, parseSummary } from '../hooks/prose'
-import { markdownToHtml, readerPage, taskProgress } from '../hooks/reader'
+import { markdownToHtml, readerPage, sinceYouLeft, taskProgress } from '../hooks/reader'
 
 const EM3 = '   '
 const SURFACES = ['terminal', 'desktop'] as const
@@ -215,6 +215,51 @@ describe('hook errors', () => {
     })
     expect(await ui.find({ text: /PreCompact hook \(session-state.sh\) failed/ })).toBeDefined()
     expect(await ui.find({ text: /Expected schema/ })).toBeUndefined()
+    await ui.unmount()
+  })
+})
+
+describe('since you left', () => {
+  const time = (ms: number) => `t${ms}`
+
+  test('says when you left, what Claude did and how its last reply opened', async () => {
+    const lines = sinceYouLeft(
+      { leftAt: 1, finishedAt: 2, replies: 2, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts'], lastReply: '**Done.** The rest follows.', isShown: true },
+      [{ id: '1', subject: 'x', status: 'completed' }, { id: '2', subject: 'y', status: 'pending' }],
+      time,
+    )
+    expect(lines).toEqual([
+      'You left at t1. Claude finished at t2 after 2 replies.',
+      'Edited a.ts, b.ts, c.ts and 1 more.',
+      'Tasks: 1 of 2 done.',
+      'Last reply: Done.',
+    ])
+    expect(readerPage({ reply: '', tasks: [], stamp: 'now', away: lines })).toContain('Since you left')
+  })
+
+  test('the band shows only after ten quiet minutes, and goes on the next prompt', async ($, on) => {
+    const clock = mock.clock(on, { now: 1000 })
+    on('prompt.submit', ($, e) => ({ text: e.text }))
+    on('ui.render', ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return h(Text, {}, 'engine band') as RenderElement
+    })
+    const band = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 80 } as never } as const
+
+    await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } } as never)
+    let ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', ...band })
+    expect(await ui.find({ text: /Since you left/ })).toBeUndefined()
+    await ui.unmount()
+
+    await clock.advance(10 * 60_000)
+    ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', ...band })
+    expect(await ui.find({ text: /Since you left/ })).toBeDefined()
+    expect(await ui.find({ text: /still working/ })).toBeDefined()
+    await ui.unmount()
+
+    await $.prompt.submit({ text: 'back', wait: false, origin: { kind: 'composer' } } as never)
+    ui = await $.ui.mount({ plugin: 'folio', surface: 'terminal', ...band })
+    expect(await ui.find({ text: /Since you left/ })).toBeUndefined()
     await ui.unmount()
   })
 })

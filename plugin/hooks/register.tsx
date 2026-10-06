@@ -1,9 +1,9 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Card } from '../types'
+import type { Away, Card } from '../types'
 import { MEASURE, baseName, clip, countChanges, foldHookErrors, indentParagraphs, parseSummary } from './prose'
-import { readerPage, taskProgress } from './reader'
+import { readerPage, sinceYouLeft, taskProgress } from './reader'
 import type { Task } from './reader'
 
 // Folio: the Folio requirements Claude Code's own plugin API can meet.
@@ -11,15 +11,18 @@ import type { Task } from './reader'
 // S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard ·
 // R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar ·
 // R7 compaction summaries rewritten as a short brief in the reader ·
-// R8 hook-error dumps folded to one line each.
+// R8 hook-error dumps folded to one line each · S3 "since you left" marker.
 
 const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
 const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
 const showLogs = atom({ plugin: 'folio', key: 'showLogs' } as const, false)
+const away = atom({ plugin: 'folio', key: 'away' } as const, null)
 
 const EDIT_TOOLS = ['Edit', 'Write']
 const LOG_FOLD_AT = 8
 const DUPLICATE_WINDOW_MS = 15_000
+// Gone this long after sending a prompt counts as having left.
+const AWAY_MS = 10 * 60_000
 
 const SUMMARY_SYSTEM = `You describe one code edit for a product owner who never reads code.
 Reply with exactly three lines, plain everyday words, no code, no markdown:
@@ -67,6 +70,24 @@ function setStatus($: EngineInterface, text: string | undefined) {
 }
 
 /** Rewrites the reader page and, when its pane is open, reloads it. */
+function clockTime(ms: number): string {
+  return new Date(ms).toLocaleString('en-US', { hour: 'numeric', minute: '2-digit' })
+}
+
+/** The "since you left" lines, once the person has been gone long enough. */
+async function awayLines($: EngineInterface): Promise<string[] | undefined> {
+  const log = await read($, away)
+  return log?.isShown ? sinceYouLeft(log, tasks, clockTime) : undefined
+}
+
+/** Shows the marker if the person still hasn't sent anything since `leftAt`. */
+async function markAway($: EngineInterface, leftAt: number) {
+  const log = await read($, away)
+  if (!log || log.leftAt !== leftAt) return
+  await update($, away, () => ({ ...log, isShown: true }))
+  scheduleReader($)
+}
+
 async function refreshReader($: EngineInterface) {
   if (!readerPath) return
   const stamp = new Date(await $.clock.now()).toLocaleString('en-US', {
@@ -74,7 +95,7 @@ async function refreshReader($: EngineInterface) {
     hour: 'numeric',
     minute: '2-digit',
   })
-  const page = readerPage({ reply: lastReply, tasks, stamp, brief: { text: brief, isNew: briefIsNew } })
+  const page = readerPage({ reply: lastReply, tasks, stamp, brief: { text: brief, isNew: briefIsNew }, away: await awayLines($) })
   await $.fs.write(readerPath, page).catch(() => undefined)
   if (!readerSurface) return
   const reloaded = await runCmux($, ['browser', '--surface', readerSurface, 'reload'])
@@ -187,6 +208,8 @@ async function startCard($: EngineInterface, id: string, file: string, result: u
   const patch = (result as { structuredPatch?: { lines: string[] }[] } | undefined)?.structuredPatch ?? []
   const card: Card = { status: 'pending', file, ...countChanges(patch) }
   await update($, memberOf(cards, { requestId: id }), () => card)
+  const name = baseName(file)
+  await update($, away, log => (log && !log.files.includes(name) ? { ...log, files: [...log.files, name] } : log))
   // A timer, so the edit isn't held up waiting on the summary.
   $.clock.after(1, () => void summarize($, id, file, change).catch(() => undefined))
 }
@@ -234,6 +257,9 @@ export const register: Register = on => {
       if (isRepeat) return { drop: 'Folio: that was the same message twice in a row, so it was skipped. Send it again to force it.' }
       turnStartedAt = now
       briefIsNew = false
+      const left: Away = { leftAt: now, replies: 0, files: [], lastReply: '', isShown: false }
+      await update($, away, () => left)
+      $.clock.after(AWAY_MS, () => void markAway($, now).catch(() => undefined))
       setStatus($, 'Working…')
       // A finished task list is cleared when the next piece of work starts.
       if (tasks.length && tasks.every(task => task.status === 'completed')) await changeTasks($, () => [])
@@ -266,6 +292,8 @@ export const register: Register = on => {
     setStatus($, seconds ? `Done · ${seconds}s · waiting for you` : 'Waiting for you')
     if (e.agentId === undefined && e.answer.trim()) {
       lastReply = e.answer
+      const now = await $.clock.now()
+      await update($, away, log => (log ? { ...log, replies: log.replies + 1, finishedAt: now, lastReply: e.answer } : log))
       scheduleReader($)
     }
 
@@ -396,6 +424,27 @@ export const register: Register = on => {
     if (!folded.errors.length) return next(e)
     hookErrors = folded.errors
     return next({ ...e, props: { ...e.props, text: folded.text } })
+  })
+
+  // ---- S3: "since you left" band above the prompt ----------------------------
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const lines = e.props.hasSurvey ? undefined : await awayLines($)
+    if (!lines) return next(e)
+
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const width = Math.min(MEASURE, (e.viewport?.columns ?? MEASURE) - 2)
+
+    return (
+      <Box flexDirection="column" width={width} borderStyle="round" borderDimColor paddingX={1}>
+        <Box>
+          <Text bold>Since you left </Text>
+          <Button key="dismiss" label="Dismiss" onPress={() => update($, away, () => null)} />
+        </Box>
+        {lines.map(line => (
+          <Text key={line}>{line}</Text>
+        ))}
+      </Box>
+    )
   })
 
   // ---- R2/R3: replies at a reading measure, with indented paragraphs --------
