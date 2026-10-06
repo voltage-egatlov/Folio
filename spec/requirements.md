@@ -53,9 +53,22 @@ much of this without a separate app. Running inside cmux, v0.1 delivers:
 | R6 | Command output over 8 lines folds to its last line plus a count; `/folio logs` unfolds |
 | S1, S2 | Status line and the cmux sidebar (`cmux set-status folio …`) show what Claude is doing now, then "Done · Ns · waiting for you" |
 | I5 | The same message sent twice within 15 s is dropped once |
+| R1 (v0.2) | `/folio reader` opens a cmux browser split beside the terminal showing the last reply typeset in Times New Roman (34em measure, first-line indents). The page is `~/.claude/folio/reader-<workspace>.html`, rewritten and reloaded after every reply |
+| S4 (v0.2) | Claude's own task list (TodoWrite / TaskCreate / TaskUpdate) shows as a tray at the top of the reader page |
+| S2 (v0.2) | The same task list drives the cmux sidebar progress bar: done/total, labelled with the task in hand; cleared when all are done |
 
-Still open: R1 (serif type — impossible inside any terminal grid), R7, R8,
-S3, S4, S6, I1–I3. The separate Mac app in §2 remains the route for R1.
+Still open: R7, R8, S3, S6, I1–I3. R1 no longer needs the separate app:
+cmux's browser pane gives full CSS typography beside the terminal.
+
+Findings from building v0.2:
+- cmux custom sidebars (interpreted SwiftUI/JS) can't read files and only see
+  cmux's own workspace data, and `.font(.system(design: .serif))` drew sans —
+  so they can't be the reader. A browser pane can.
+- cmux's own `todo` checklist belongs to the user (its CLI says agents must not
+  write to it unasked), so the task tray lives in the reader page instead.
+- Ghostty's `window-padding-x` applies to every pane: the old 330pt margins
+  left ~1 column once a split opened. It is now 24pt; the plugin's 88-column
+  reply cap does the measure instead.
 
 ## 3. Requirements
 

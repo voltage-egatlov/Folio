@@ -3,10 +3,13 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Card } from '../types'
 import { MEASURE, baseName, clip, countChanges, indentParagraphs, parseSummary } from './prose'
+import { readerPage, taskProgress } from './reader'
+import type { Task } from './reader'
 
-// Folio v0.1: the Folio requirements Claude Code's own plugin API can meet.
+// Folio: the Folio requirements Claude Code's own plugin API can meet.
 // R2/R3 capped, indented replies · R9 change cards · R6 folded logs ·
-// S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard.
+// S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard ·
+// R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar.
 
 const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
 const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
@@ -28,16 +31,86 @@ let cmuxWorkspace: string | undefined
 let lastStatus = ''
 let turnStartedAt = 0
 let lastPrompt = { text: '', at: 0 }
+let readerPath: string | undefined
+let readerSurface: string | undefined
+let lastReply = ''
+let tasks: Task[] = []
+let lastProgress = ''
+
+/** Runs one cmux command for this workspace; resolves its output, or undefined outside cmux or on failure. */
+async function runCmux($: EngineInterface, args: string[]): Promise<string | undefined> {
+  if (!cmuxCli || !cmuxWorkspace) return undefined
+  const ran = await $.process.run([cmuxCli, ...args], { timeoutMs: 3000 }).catch(() => undefined)
+  return ran && ran.exitCode === 0 ? ran.stdout : undefined
+}
 
 /** Shows what Claude is doing in the status line and, inside cmux, the sidebar. */
 function setStatus($: EngineInterface, text: string | undefined) {
   $.ui.status(text)
   const label = text ?? 'Idle'
-  if (!cmuxCli || !cmuxWorkspace || label === lastStatus) return
+  if (label === lastStatus) return
   lastStatus = label
-  void $.process
-    .run([cmuxCli, 'set-status', 'folio', label, '--workspace', cmuxWorkspace], { timeoutMs: 3000 })
-    .catch(() => undefined)
+  void runCmux($, ['set-status', 'folio', label, '--workspace', cmuxWorkspace ?? ''])
+}
+
+/** Rewrites the reader page and, when its pane is open, reloads it. */
+async function refreshReader($: EngineInterface) {
+  if (!readerPath) return
+  const stamp = new Date(await $.clock.now()).toLocaleString('en-US', {
+    weekday: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+  await $.fs.write(readerPath, readerPage({ reply: lastReply, tasks, stamp })).catch(() => undefined)
+  if (!readerSurface) return
+  const reloaded = await runCmux($, ['browser', '--surface', readerSurface, 'reload'])
+  // The pane was closed by hand: stop reloading it.
+  if (reloaded === undefined) readerSurface = undefined
+}
+
+/** Refreshes the reader on a timer, so no tool call or reply waits on it. */
+function scheduleReader($: EngineInterface) {
+  $.clock.after(1, () => void refreshReader($).catch(() => undefined))
+}
+
+/** Mirrors Claude's task list into the cmux sidebar's progress bar. */
+function syncProgress($: EngineInterface) {
+  const progress = taskProgress(tasks)
+  const isRunning = progress !== undefined && progress.done < progress.total
+  const key = isRunning ? `${progress.done}/${progress.total}/${progress.label}` : ''
+  if (key === lastProgress) return
+  lastProgress = key
+  const where = ['--workspace', cmuxWorkspace ?? '']
+  void runCmux(
+    $,
+    isRunning
+      ? ['set-progress', (progress.done / progress.total).toFixed(2), '--label', clip(progress.label, 40), ...where]
+      : ['clear-progress', ...where],
+  )
+}
+
+/** Records a change to Claude's task list, then updates the tray and the bar. */
+async function changeTasks($: EngineInterface, change: (current: Task[]) => Task[]) {
+  tasks = change(tasks)
+  syncProgress($)
+  scheduleReader($)
+}
+
+/** Opens the reader as a split beside the terminal, or closes it if open. */
+async function toggleReader($: EngineInterface): Promise<string> {
+  if (!cmuxCli || !cmuxWorkspace || !readerPath) return 'The reader needs cmux: open this session in cmux first.'
+  if (readerSurface) {
+    await runCmux($, ['close-surface', '--surface', readerSurface, '--workspace', cmuxWorkspace])
+    readerSurface = undefined
+    return 'Reader closed.'
+  }
+  await refreshReader($)
+  const opened = await runCmux($, [
+    'new-pane', '--type', 'browser', '--direction', 'right',
+    '--workspace', cmuxWorkspace, '--url', `file://${readerPath}`, '--focus', 'false',
+  ])
+  readerSurface = /surface:\d+/.exec(opened ?? '')?.[0]
+  return readerSurface ? 'Reader open on the right. "/folio reader" closes it.' : 'cmux could not open the reader.'
 }
 
 /** Asks a small model for the three-line card of one edit and stores it. */
@@ -70,9 +143,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     cmuxCli = await $.env.get('CMUX_BUNDLED_CLI_PATH')
     cmuxWorkspace = await $.env.get('CMUX_WORKSPACE_ID')
+    const home = await $.env.get('HOME')
+    readerPath = home && cmuxWorkspace ? `${home}/.claude/folio/reader-${cmuxWorkspace}.html` : undefined
     await $.command.register({
       name: 'folio',
-      description: 'Folio: "/folio code" or "/folio logs" toggles showing raw diffs or full logs',
+      description: 'Folio: "/folio reader" opens the serif reader; "/folio code" or "/folio logs" shows raw diffs or full logs',
     })
 
     return next(e)
@@ -88,7 +163,8 @@ export const register: Register = on => {
       await update($, showLogs, isOn => !isOn)
       return { text: (await read($, showLogs)) ? 'Showing full logs.' : 'Folding long logs.' }
     }
-    return { text: 'Use "/folio code" to toggle code diffs, or "/folio logs" to toggle full logs.' }
+    if (what === 'reader') return { text: await toggleReader($) }
+    return { text: 'Use "/folio reader" for the serif reader, "/folio code" for code diffs, or "/folio logs" for full logs.' }
   })
 
   // ---- I5: duplicate-send guard ------------------------------------------
@@ -101,6 +177,8 @@ export const register: Register = on => {
       if (isRepeat) return { drop: 'Folio: that was the same message twice in a row, so it was skipped. Send it again to force it.' }
       turnStartedAt = now
       setStatus($, 'Working…')
+      // A finished task list is cleared when the next piece of work starts.
+      if (tasks.length && tasks.every(task => task.status === 'completed')) await changeTasks($, () => [])
     }
 
     return next(e)
@@ -128,6 +206,10 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const seconds = turnStartedAt ? Math.round(((await $.clock.now()) - turnStartedAt) / 1000) : 0
     setStatus($, seconds ? `Done · ${seconds}s · waiting for you` : 'Waiting for you')
+    if (e.agentId === undefined && e.answer.trim()) {
+      lastReply = e.answer
+      scheduleReader($)
+    }
 
     return next(e)
   })
@@ -150,6 +232,44 @@ export const register: Register = on => {
           ? `New file:\n${e.content}`
           : `Diff:\n${(result?.structuredPatch ?? []).flatMap(h => h.lines).join('\n')}`
       await startCard($, e.tool_use_id, e.file_path, ran.result, change)
+    }
+    return ran
+  })
+
+  // ---- S4/S2: Claude's task list → reader tray and cmux progress bar --------
+  on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError) {
+      await changeTasks($, () =>
+        e.todos.map((todo, i) => ({ id: String(i), subject: todo.content, status: todo.status, activeForm: todo.activeForm })),
+      )
+    }
+    return ran
+  })
+
+  on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) => {
+    const ran = await next(e)
+    const created = (ran.result as { task?: { id: string; subject: string } } | undefined)?.task
+    if (ran.deny === undefined && !ran.isError && created) {
+      const task: Task = { id: created.id, subject: created.subject, status: 'pending', activeForm: e.activeForm }
+      await changeTasks($, current => [...current.filter(t => t.id !== task.id), task])
+    }
+    return ran
+  })
+
+  on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError) {
+      const status = e.status === 'deleted' ? undefined : e.status
+      await changeTasks($, current =>
+        e.status === 'deleted'
+          ? current.filter(t => t.id !== e.taskId)
+          : current.map(t =>
+              t.id === e.taskId
+                ? { ...t, subject: e.subject ?? t.subject, status: status ?? t.status, activeForm: e.activeForm ?? t.activeForm }
+                : t,
+            ),
+      )
     }
     return ran
   })

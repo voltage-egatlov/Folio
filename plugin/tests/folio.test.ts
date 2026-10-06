@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { RenderElement } from 'claude-code'
 
 import { countChanges, indentParagraphs, parseSummary } from '../hooks/prose'
+import { markdownToHtml, readerPage, taskProgress } from '../hooks/reader'
 
 const EM3 = '   '
 const SURFACES = ['terminal', 'desktop'] as const
@@ -125,5 +126,43 @@ describe('duplicate-send guard', () => {
     expect(first.drop).toBeUndefined()
     expect(second.drop).toBeDefined()
     expect(third.drop).toBeUndefined()
+  })
+})
+
+describe('reader page', () => {
+  test('typesets paragraphs, lists, code and inline marks', async () => {
+    const html = markdownToHtml(`${EM3}One **bold** and \`code\`.\nstill one.\n\n- a\n- b\n\n\`\`\`\nx < y\n\`\`\``)
+    expect(html).toBe(
+      '<p>One <strong>bold</strong> and <code>code</code>. still one.</p>\n<ul><li>a</li><li>b</li></ul>\n<pre>x &lt; y</pre>',
+    )
+  })
+
+  test('escapes HTML in replies', async () => {
+    expect(markdownToHtml('<script>x</script>')).toBe('<p>&lt;script&gt;x&lt;/script&gt;</p>')
+  })
+
+  test('shows the task tray and the reply in a serif page', async () => {
+    const page = readerPage({
+      reply: 'Hello.',
+      tasks: [
+        { id: '1', subject: 'Write tests', status: 'completed' },
+        { id: '2', subject: 'Ship it', status: 'in_progress', activeForm: 'Shipping it' },
+      ],
+      stamp: 'Mon 9:00 PM',
+    })
+    expect(page).toContain('"Times New Roman"')
+    expect(page).toContain('Tasks · 1 of 2 done')
+    expect(page).toContain('<li class="in_progress"><span>▸</span>Ship it</li>')
+    expect(page).toContain('<p>Hello.</p>')
+  })
+
+  test('progress names the task in hand', async () => {
+    expect(taskProgress([])).toBeUndefined()
+    expect(
+      taskProgress([
+        { id: '1', subject: 'A', status: 'completed' },
+        { id: '2', subject: 'B', status: 'in_progress', activeForm: 'Doing B' },
+      ]),
+    ).toEqual({ done: 1, total: 2, label: 'Doing B' })
   })
 })

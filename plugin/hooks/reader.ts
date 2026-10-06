@@ -1,0 +1,151 @@
+// The reader page: Claude's last reply, typeset in a serif face, plus a tray of
+// Claude's task list. Pure text helpers, no `$`, so tests can call them directly.
+
+export type Task = { id: string; subject: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string }
+
+const EM_SPACES = /^ +/
+
+function escape(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+/** Bold, italics, inline code and links inside one line of escaped text. */
+function inline(text: string): string {
+  const codes: string[] = []
+  const held = escape(text).replace(/`([^`]+)`/g, (_, code: string) => {
+    codes.push(`<code>${code}</code>`)
+    return `\u0000${codes.length - 1}\u0000`
+  })
+  return held
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/\u0000(\d+)\u0000/g, (_, i: string) => codes[Number(i)] ?? '')
+}
+
+/**
+ * Turns a reply's Markdown into HTML: paragraphs, headings, lists, quotes,
+ * code blocks and tables (kept as preformatted text). Leading em spaces are
+ * dropped, since the page indents paragraphs itself.
+ */
+export function markdownToHtml(markdown: string): string {
+  const out: string[] = []
+  const lines = markdown.replace(/\r/g, '').split('\n')
+  let paragraph: string[] = []
+  let list: { tag: 'ul' | 'ol'; items: string[] } | undefined
+
+  const flush = () => {
+    if (paragraph.length) out.push(`<p>${inline(paragraph.join(' '))}</p>`)
+    paragraph = []
+    if (list) out.push(`<${list.tag}>${list.items.map(item => `<li>${inline(item)}</li>`).join('')}</${list.tag}>`)
+    list = undefined
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = (lines[i] ?? '').replace(EM_SPACES, '')
+
+    if (/^\s*(```|~~~)/.test(line)) {
+      flush()
+      const block: string[] = []
+      for (i += 1; i < lines.length && !/^\s*(```|~~~)/.test(lines[i] ?? ''); i += 1) block.push(lines[i] ?? '')
+      out.push(`<pre>${escape(block.join('\n'))}</pre>`)
+      continue
+    }
+    if (line.trim() === '') {
+      flush()
+      continue
+    }
+    if (line.startsWith('|')) {
+      flush()
+      const rows: string[] = []
+      for (; i < lines.length && (lines[i] ?? '').startsWith('|'); i += 1) rows.push(lines[i] ?? '')
+      i -= 1
+      out.push(`<pre>${escape(rows.join('\n'))}</pre>`)
+      continue
+    }
+
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+    if (heading) {
+      flush()
+      out.push(`<h3>${inline(heading[2] ?? '')}</h3>`)
+      continue
+    }
+    const quote = /^>\s?(.*)$/.exec(line)
+    if (quote) {
+      flush()
+      out.push(`<blockquote>${inline(quote[1] ?? '')}</blockquote>`)
+      continue
+    }
+    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line)
+    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line)
+    const item = bullet ?? numbered
+    if (item) {
+      const tag = bullet ? 'ul' : 'ol'
+      if (paragraph.length || (list && list.tag !== tag)) flush()
+      list ??= { tag, items: [] }
+      list.items.push(item[1] ?? '')
+      continue
+    }
+    if (list && /^\s+\S/.test(lines[i] ?? '')) {
+      // A wrapped list item continues the one above it.
+      list.items[list.items.length - 1] += ` ${line.trim()}`
+      continue
+    }
+    if (list) flush()
+    paragraph.push(line.trim())
+  }
+  flush()
+  return out.join('\n')
+}
+
+/** How far through its task list Claude is, and what it is on now. */
+export function taskProgress(tasks: readonly Task[]): { done: number; total: number; label: string } | undefined {
+  if (tasks.length === 0) return undefined
+  const done = tasks.filter(task => task.status === 'completed').length
+  const current = tasks.find(task => task.status === 'in_progress')
+  const label = current ? (current.activeForm ?? current.subject) : `${done} of ${tasks.length} done`
+  return { done, total: tasks.length, label }
+}
+
+const MARKS = { completed: '✓', in_progress: '▸', pending: '○' } as const
+
+/** The whole reader page: the task tray, then the last reply, typeset. */
+export function readerPage(input: { reply: string; tasks: readonly Task[]; stamp: string }): string {
+  const tray = input.tasks.length
+    ? `<section class="tray"><div class="label">Tasks · ${taskProgress(input.tasks)?.done ?? 0} of ${input.tasks.length} done</div><ul>${input.tasks
+        .map(task => `<li class="${task.status}"><span>${MARKS[task.status]}</span>${escape(task.subject)}</li>`)
+        .join('')}</ul></section>`
+    : ''
+  const body = input.reply.trim() ? markdownToHtml(input.reply) : '<p class="empty">Claude’s next reply will appear here.</p>'
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Folio reader</title>
+<style>
+:root { color-scheme: dark; --bg: #1e1e2e; --ink: #e6e1d6; --dim: #9399b2; --rule: #313244; --accent: #f5c2e7; }
+body { background: var(--bg); color: var(--ink); margin: 0; font: 19px/1.6 "Times New Roman", Times, serif; }
+main { max-width: 34em; margin: 40px auto 80px; padding: 0 28px; }
+.stamp, .label { color: var(--dim); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; }
+.stamp { margin-bottom: 28px; }
+p { margin: 0 0 .5em; text-indent: 1.6em; }
+p.empty { color: var(--dim); text-indent: 0; font-style: italic; }
+h3 { font-size: 1.05em; font-style: italic; font-weight: normal; margin: 1.4em 0 .4em; }
+ul, ol { margin: .2em 0 .8em; padding-left: 1.6em; }
+li { margin: .15em 0; }
+blockquote { margin: .6em 0; padding-left: 1em; border-left: 2px solid var(--rule); color: var(--dim); }
+code, pre { font: 15px/1.5 "IBM Plex Mono", Menlo, monospace; }
+code { background: #313244; padding: 0 .25em; border-radius: 3px; }
+pre { background: #181825; padding: 12px 14px; border-radius: 6px; overflow-x: auto; }
+a { color: var(--accent); }
+.tray { border: 1px solid var(--rule); border-radius: 8px; padding: 12px 16px; margin-bottom: 32px; }
+.tray ul { list-style: none; padding: 0; margin: 8px 0 0; font-size: 17px; }
+.tray li span { display: inline-block; width: 1.4em; color: var(--dim); }
+.tray li.completed { color: var(--dim); text-decoration: line-through; }
+.tray li.in_progress { color: var(--accent); }
+</style></head>
+<body><main>
+<div class="stamp">${escape(input.stamp)}</div>
+${tray}
+${body}
+</main></body></html>
+`
+}
