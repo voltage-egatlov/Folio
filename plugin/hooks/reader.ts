@@ -237,3 +237,22 @@ document.querySelectorAll('.copy').forEach(button => {
 </body></html>
 `
 }
+
+/** Kept records older than this are dropped. */
+export const AWAY_KEEP_MS = 14 * 24 * 60 * 60_000
+
+function replyKey(text: string): string {
+  return text.replace(/[ \s]+/g, ' ').trim().slice(0, 200)
+}
+
+/**
+ * After a restart, picks the saved record that belongs to this conversation:
+ * the newest one whose last reply is the conversation's last reply.
+ */
+export function pickAway(saved: readonly Away[], lastReply: string, now: number): Away | undefined {
+  const want = replyKey(lastReply)
+  if (!want) return undefined
+  return saved
+    .filter(log => log.finishedAt !== undefined && now - log.leftAt < AWAY_KEEP_MS && replyKey(log.lastReply) === want)
+    .sort((a, b) => b.leftAt - a.leftAt)[0]
+}

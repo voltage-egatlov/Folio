@@ -14,7 +14,7 @@ import {
   indentParagraphs,
   parseSummary,
 } from './prose'
-import { readerPage, sinceYouLeft, taskProgress } from './reader'
+import { AWAY_KEEP_MS, pickAway, readerPage, sinceYouLeft, taskProgress } from './reader'
 import type { Task } from './reader'
 
 // Folio: the Folio requirements Claude Code's own plugin API can meet.
@@ -66,6 +66,8 @@ let tasks: Task[] = []
 let lastProgress = ''
 let brief = ''
 let briefIsNew = false
+// Where this session's "since you left" record is saved: `away:<cwd>:<session id>`.
+let awayKey: string | undefined
 
 /** Runs one cmux command for this workspace; resolves its output, or undefined outside cmux or on failure. */
 async function runCmux($: EngineInterface, args: string[]): Promise<string | undefined> {
@@ -94,11 +96,49 @@ async function awayLines($: EngineInterface): Promise<string[] | undefined> {
   return log?.isShown ? sinceYouLeft(log, tasks, clockTime) : undefined
 }
 
+/** Changes the "since you left" record and saves it, so it outlives a restart. */
+async function changeAway($: EngineInterface, fn: (log: Away | null) => Away | null) {
+  await update($, away, fn)
+  if (!awayKey) return
+  const log = await read($, away)
+  await (log ? $.store.set(awayKey, log) : $.store.delete(awayKey)).catch(() => undefined)
+}
+
+/**
+ * After a restart or --resume, takes back the record whose last reply matches
+ * this conversation's, and drops records past their keep time.
+ */
+async function restoreAway($: EngineInterface, cwd: string) {
+  if (!awayKey || (await read($, away))) return
+  const now = await $.clock.now()
+  const prefix = `away:${cwd}:`
+  const saved: { key: string; log: Away }[] = []
+  for (const key of await $.store.keys()) {
+    if (!key.startsWith('away:')) continue
+    const log = (await $.store.get(key)) as Away | undefined
+    if (!log || now - log.leftAt >= AWAY_KEEP_MS) await $.store.delete(key)
+    else if (key.startsWith(prefix)) saved.push({ key, log })
+  }
+  const messages = await $.session.messages()
+  const reply = messages.findLast(message => message.role === 'assistant' && message.text.trim() !== '')
+  const log = pickAway(
+    saved.map(entry => entry.log),
+    reply?.text ?? '',
+    now,
+  )
+  if (!log) return
+  for (const entry of saved) if (entry.log === log && entry.key !== awayKey) await $.store.delete(entry.key)
+  const isShown = now - log.leftAt >= AWAY_MS
+  await changeAway($, () => ({ ...log, isShown }))
+  if (!isShown) $.clock.after(AWAY_MS - (now - log.leftAt), () => void markAway($, log.leftAt).catch(() => undefined))
+  scheduleReader($)
+}
+
 /** Shows the marker if the person still hasn't sent anything since `leftAt`. */
 async function markAway($: EngineInterface, leftAt: number) {
   const log = await read($, away)
   if (!log || log.leftAt !== leftAt) return
-  await update($, away, () => ({ ...log, isShown: true }))
+  await changeAway($, () => ({ ...log, isShown: true }))
   scheduleReader($)
 }
 
@@ -229,7 +269,7 @@ async function startCard($: EngineInterface, id: string, file: string, result: u
   const card: Card = { status: 'pending', file, ...countChanges(patch) }
   await update($, memberOf(cards, { requestId: id }), () => card)
   const name = baseName(file)
-  await update($, away, log => (log && !log.files.includes(name) ? { ...log, files: [...log.files, name] } : log))
+  await changeAway($, log => (log && !log.files.includes(name) ? { ...log, files: [...log.files, name] } : log))
   // A timer, so the edit isn't held up waiting on the summary.
   $.clock.after(1, () => void summarize($, id, file, change).catch(() => undefined))
 }
@@ -241,6 +281,8 @@ export const register: Register = on => {
     const home = await $.env.get('HOME')
     readerPath = home && cmuxWorkspace ? `${home}/.claude/folio/reader-${cmuxWorkspace}.html` : undefined
     if (readerPath) $.clock.after(1, () => void restoreReader($).catch(() => undefined))
+    awayKey = `away:${e.cwd}:${await $.session.id()}`
+    $.clock.after(1, () => void restoreAway($, e.cwd).catch(() => undefined))
     await $.command.register({
       name: 'folio',
       description: 'Folio: "/folio reader" opens the serif reader, "/folio brief" shows the last compaction brief; "/folio code" or "/folio logs" shows raw diffs or full logs',
@@ -278,7 +320,7 @@ export const register: Register = on => {
       turnStartedAt = now
       briefIsNew = false
       const left: Away = { leftAt: now, replies: 0, files: [], lastReply: '', isShown: false }
-      await update($, away, () => left)
+      await changeAway($, () => left)
       $.clock.after(AWAY_MS, () => void markAway($, now).catch(() => undefined))
       setStatus($, 'Working…')
       // A finished task list is cleared when the next piece of work starts.
@@ -313,7 +355,7 @@ export const register: Register = on => {
     if (e.agentId === undefined && e.answer.trim()) {
       lastReply = e.answer
       const now = await $.clock.now()
-      await update($, away, log => (log ? { ...log, replies: log.replies + 1, finishedAt: now, lastReply: e.answer } : log))
+      await changeAway($, log => (log ? { ...log, replies: log.replies + 1, finishedAt: now, lastReply: e.answer } : log))
       scheduleReader($)
     }
 
@@ -458,7 +500,7 @@ export const register: Register = on => {
       <Box flexDirection="column" width={width} borderStyle="round" borderDimColor paddingX={1}>
         <Box>
           <Text bold>Since you left </Text>
-          <Button key="dismiss" label="Dismiss" onPress={() => update($, away, () => null)} />
+          <Button key="dismiss" label="Dismiss" onPress={() => changeAway($, () => null)} />
         </Box>
         {lines.map(line => (
           <Text key={line}>{line}</Text>

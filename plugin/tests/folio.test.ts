@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { RenderElement } from 'claude-code'
 
 import { charCount, codeBlocks, countChanges, foldHookErrors, foldPaste, indentParagraphs, parseSummary } from '../hooks/prose'
-import { markdownToHtml, readerPage, sinceYouLeft, taskProgress } from '../hooks/reader'
+import { AWAY_KEEP_MS, markdownToHtml, pickAway, readerPage, sinceYouLeft, taskProgress } from '../hooks/reader'
 
 const EM3 = '   '
 const SURFACES = ['terminal', 'desktop'] as const
@@ -318,5 +318,48 @@ describe('copy', () => {
     const page = readerPage({ reply: 'Hi\n\n```\nx\n```', tasks: [], stamp: 'now' })
     expect(page).toContain('Copy reply')
     expect(page).toContain("querySelectorAll('#reply pre')")
+  })
+})
+
+describe('since you left, across restarts', () => {
+  const log = (leftAt: number, lastReply: string, finishedAt: number | undefined = leftAt + 1) => ({
+    leftAt,
+    finishedAt,
+    replies: 1,
+    files: [],
+    lastReply,
+    isShown: false,
+  })
+
+  test('takes back the newest record whose last reply is this conversation\'s', async () => {
+    const now = 10 * 24 * 60 * 60_000
+    const saved = [log(1000, 'Other chat.'), log(2000, '\u2003\u2003\u2003Done.  Next.'), log(3000, 'Done. Next.')]
+    expect(pickAway(saved, 'Done.\nNext.', now)?.leftAt).toBe(3000)
+    expect(pickAway(saved, 'Something else.', now)).toBeUndefined()
+    expect(pickAway(saved, '', now)).toBeUndefined()
+  })
+
+  test('skips records that never finished or are too old', async () => {
+    expect(pickAway([{ ...log(1000, 'Done.'), finishedAt: undefined }], 'Done.', 2000)).toBeUndefined()
+    expect(pickAway([log(1000, 'Done.')], 'Done.', 1000 + AWAY_KEEP_MS)).toBeUndefined()
+  })
+
+  test('a prompt saves the record to the store', async ($, on) => {
+    mock.clock(on, { now: 5000 })
+    const saved: Record<string, unknown> = {}
+    on('store.set', ($, e) => {
+      saved[e.key] = e.value
+      return { value: undefined }
+    })
+    mock.env(on, { HOME: '/home' })
+    on('command.register', () => ({ value: { command: 'folio' } }))
+    on('session.id', () => ({ value: 's1' }))
+    on('session.start', ($, e) => ({ cwd: e.cwd }))
+    on('prompt.submit', ($, e) => ({ text: e.text }))
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as never)
+    await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } } as never)
+    const keys = Object.keys(saved).filter(key => key.startsWith('away:/proj:'))
+    expect(keys).toEqual(['away:/proj:s1'])
+    expect((saved[keys[0] ?? ''] as { leftAt: number }).leftAt).toBe(5000)
   })
 })
