@@ -61,8 +61,12 @@ much of this without a separate app. Running inside cmux, v0.1 delivers:
 | S3 (v0.5) | Ten minutes after a prompt with no new one, a "Since you left" box shows above the prompt and at the top of the reader: when you left, when Claude finished and after how many replies, files edited, task progress, the first sentence of the last reply. Goes on the next prompt or Dismiss. Saved to the plugin store as `away:<folder>:<session>` on every change; after a restart, `--continue` or `--resume`, the record whose last reply matches the conversation's is taken back (newest wins, kept 14 days) |
 | I2 (v0.6) | A prompt over 1,000 chars or 15 lines draws as its first line, "▸ N more lines folded · 3.5K chars", and its last line (where a question after a paste sits); ctrl+o shows it whole. The model still gets all of it |
 | I3 (v0.6) | Reply blocks over 300 chars or with code get dim "copy" / "copy code" buttons (click) in the terminal; the reader has "Copy reply" and a Copy button on each code block. Stock `/copy` also exists. No true single-key shortcut: plugin key chords only bind to existing engine actions |
+| S4 (v0.7) | Background jobs (a Bash call with `backgroundTaskId`, an Agent launched async) list under "Background" in the reader with ◌ ✓ ✗ – marks and run time; a task notification (its prompt text or its row's `task`) ends one. A "Background: 2 running · 1 failed" pill in the cmux sidebar (red on a failure). Finished jobs stay 30 min |
+| S1 (v0.7) | The cmux workspace description reads "project · branch · status", the status from the worktree's `.claude/session-state.md`; refreshed at start and after each turn. The `folio` pill is colored: green working, blue waiting, red stopped on an error |
+| S5 (v0.7) | A permission question still open after 3 s, or any AskUserQuestion, turns the pill yellow "Needs you: …" and posts a cmux notification without a desktop banner (sidebar badge, pane ring); both clear once the call runs or is refused |
+| I6 (v0.7) | Choice prompts are drawn with markdown marks taken out of questions, labels and descriptions (previews untouched), and the full question with each option's meaning shows typeset at the top of the reader while it waits |
 
-Still open: S6 (deferred), I1 (partial: no inline images in a terminal plugin). R1 no longer needs the separate app:
+Still open: S6 (deferred), I1 (partial: no inline images in a terminal plugin). Everything else is built. R1 no longer needs the separate app:
 cmux's browser pane gives full CSS typography beside the terminal.
 
 Findings from building v0.2:

@@ -2,6 +2,8 @@
 // Claude's task list. Pure text helpers, no `$`, so tests can call them directly.
 
 import type { Away } from '../types'
+import { duration } from './sessions'
+import type { Job } from './sessions'
 
 export type Task = { id: string; subject: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string }
 
@@ -135,6 +137,7 @@ export function sinceYouLeft(away: Away, tasks: readonly Task[], time: (ms: numb
 }
 
 const MARKS = { completed: '✓', in_progress: '▸', pending: '○' } as const
+const JOB_MARKS = { running: '◌', completed: '✓', failed: '✗', killed: '–' } as const
 
 /**
  * The whole reader page: the task tray, the brief from the last compaction
@@ -146,7 +149,22 @@ export function readerPage(input: {
   stamp: string
   brief?: { text: string; isNew: boolean }
   away?: string[]
+  jobs?: readonly Job[]
+  now?: number
+  /** Claude's open choice questions, as Markdown. */
+  asking?: string
 }): string {
+  const jobs = input.jobs?.length
+    ? `<section class="tray jobs"><div class="label">Background · ${input.jobs.filter(job => job.status === 'running').length} running</div><ul>${input.jobs
+        .map(job => {
+          const took = duration((job.endedAt ?? input.now ?? job.startedAt) - job.startedAt)
+          return `<li class="${job.status}"><span>${JOB_MARKS[job.status]}</span>${escape(job.label)} <small>${job.kind === 'agent' ? 'agent · ' : ''}${job.status === 'running' ? `${took} so far` : `${job.status} · ${took}`}</small></li>`
+        })
+        .join('')}</ul></section>`
+    : ''
+  const asking = input.asking?.trim()
+    ? `<section class="asking"><div class="label">Claude is asking · answer in the terminal</div>${markdownToHtml(input.asking)}</section>`
+    : ''
   const away = input.away?.length
     ? `<section class="away"><div class="label">Since you left</div>${input.away.map(line => `<p>${escape(line)}</p>`).join('')}</section>`
     : ''
@@ -190,13 +208,20 @@ a { color: var(--accent); }
 pre { position: relative; }
 pre .copy { position: absolute; top: 8px; right: 8px; }
 .reply-copy { margin-top: 12px; }
+.tray small { color: var(--dim); font-size: 14px; }
+.jobs li.failed { color: #f38ba8; text-decoration: none; }
+.jobs li.completed { text-decoration: none; }
+.asking { border: 1px solid #f9e2af; border-radius: 8px; padding: 12px 16px; margin-bottom: 32px; }
+.asking .label { color: #f9e2af; }
 .brief { border-left: 2px solid var(--accent); padding: 4px 0 4px 18px; margin-bottom: 32px; }
 .brief summary { color: var(--dim); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; margin-bottom: 10px; }
 </style></head>
 <body><main>
 <div class="stamp">${escape(input.stamp)}</div>
+${asking}
 ${away}
 ${tray}
+${jobs}
 ${brief}
 <article id="reply">
 ${body}

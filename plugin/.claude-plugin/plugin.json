@@ -1,6 +1,6 @@
 {
   "name": "folio",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Reading-first Claude Code: capped, indented replies; serif reader pane with a task tray and compaction briefs (cmux); plain-language change cards instead of diffs; folded logs; live status and progress; duplicate-send guard",
   "author": {
     "name": "Tej Chhabra"

@@ -3,6 +3,15 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { RenderElement } from 'claude-code'
 
 import { charCount, codeBlocks, countChanges, foldHookErrors, foldPaste, indentParagraphs, parseSummary } from '../hooks/prose'
+import {
+  cardLine,
+  cleanQuestions,
+  jobStatus,
+  jobsPill,
+  parseTaskNotification,
+  questionsMarkdown,
+  stateStatus,
+} from '../hooks/sessions'
 import { AWAY_KEEP_MS, markdownToHtml, pickAway, readerPage, sinceYouLeft, taskProgress } from '../hooks/reader'
 
 const EM3 = '   '
@@ -361,5 +370,143 @@ describe('since you left, across restarts', () => {
     const keys = Object.keys(saved).filter(key => key.startsWith('away:/proj:'))
     expect(keys).toEqual(['away:/proj:s1'])
     expect((saved[keys[0] ?? ''] as { leftAt: number }).leftAt).toBe(5000)
+  })
+})
+
+describe('background jobs', () => {
+  test('reads how a task ended and sums up the pill', async () => {
+    expect(parseTaskNotification('<task-notification><task-id>b7</task-id><status>failed</status></task-notification>')).toEqual({
+      id: 'b7',
+      status: 'failed',
+    })
+    expect(parseTaskNotification('no task here')).toBeUndefined()
+    expect(jobStatus('killed')).toBe('killed')
+    expect(jobStatus('completed')).toBe('completed')
+    const job = { id: 'a', label: 'build', kind: 'shell', startedAt: 0 } as const
+    expect(jobsPill([{ ...job, status: 'running' }, { ...job, id: 'b', status: 'failed' }])).toBe('Background: 1 running · 1 failed')
+    expect(jobsPill([{ ...job, status: 'completed' }])).toBeUndefined()
+  })
+
+  test('the reader lists jobs with their marks and times', async () => {
+    const page = readerPage({
+      reply: '',
+      tasks: [],
+      stamp: 'now',
+      now: 65_000,
+      jobs: [
+        { id: 'a', label: 'npm run build', kind: 'shell', status: 'running', startedAt: 0 },
+        { id: 'b', label: 'review', kind: 'agent', status: 'failed', startedAt: 0, endedAt: 4000 },
+      ],
+    })
+    expect(page).toContain('Background · 1 running')
+    expect(page).toContain('npm run build <small>1m 5s so far</small>')
+    expect(page).toContain('agent · failed · 4s')
+  })
+
+  test('a background command starts a job and its notification ends it', async ($, on) => {
+    const ran: string[][] = []
+    mock.clock(on, { now: 1000 })
+    on('ui.status', () => ({ value: undefined }))
+    mock.env(on, { HOME: '/home', CMUX_BUNDLED_CLI_PATH: '/cmux', CMUX_WORKSPACE_ID: 'W' })
+    on('command.register', () => ({ value: { command: 'folio' } }))
+    on('session.id', () => ({ value: 's1' }))
+    on('session.start', ($, e) => ({ cwd: e.cwd }))
+    on('process.run', ($, e) => {
+      ran.push([...e.argv])
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('tool.call', { tool: 'Bash' }, () => ({
+      result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' },
+    }))
+    on('prompt.submit', ($, e) => ({ text: e.text }))
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as never)
+
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'x', command: 'npm run build', description: 'Build the app', run_in_background: true } as never)
+    await $.prompt.submit({
+      text: '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>',
+      wait: false,
+      origin: { kind: 'task-notification' },
+    } as never)
+
+    const pills = ran.filter(argv => argv.includes('folio-jobs')).map(argv => argv.slice(1, 4).join(' '))
+    expect(pills).toEqual(['set-status folio-jobs Background: 1 running', 'clear-status folio-jobs --workspace'])
+  })
+})
+
+describe('sidebar card', () => {
+  test('reads the session-state status and builds the line', async () => {
+    expect(stateStatus('# Session State\nTask: x\nStatus: ✅ done\n')).toBe('✅ done')
+    expect(stateStatus('nothing')).toBeUndefined()
+    expect(cardLine('/Users/me/Folio', 'main', '🟢 on track')).toBe('Folio · main · 🟢 on track')
+    expect(cardLine('/Users/me/Folio', undefined, undefined)).toBe('Folio')
+  })
+})
+
+describe('choice prompts', () => {
+  const questions = [
+    {
+      question: 'Which **library** should we use for `dates`?',
+      header: 'Library',
+      multiSelect: false,
+      options: [
+        { label: '**date-fns**', description: 'Small,   *tree-shakable*', preview: '```ts\nformat(d)\n```' },
+        { label: 'Luxon', description: 'Time zones built in' },
+      ],
+    },
+  ]
+
+  test('takes markdown out of the wording but leaves previews alone', async () => {
+    const [q] = cleanQuestions(questions) as typeof questions
+    expect(q?.question).toBe('Which library should we use for dates?')
+    expect(q?.options[0]).toEqual({ label: 'date-fns', description: 'Small, tree-shakable', preview: '```ts\nformat(d)\n```' })
+  })
+
+  test('the reader shows the question and what each option means', async () => {
+    const md = questionsMarkdown(cleanQuestions(questions))
+    expect(md).toContain('- **Luxon** — Time zones built in')
+    expect(readerPage({ reply: '', tasks: [], stamp: 'now', asking: md })).toContain('Claude is asking')
+  })
+
+  test('the dialog draws the cleaned wording', async ($, on) => {
+    let drawn: unknown[] = []
+    on('ui.render', ($, e) => {
+      drawn = (e.props as { questions: unknown[] }).questions
+      const { Text } = $.ui.resolve(e)
+      return h(Text, {}, 'dialog') as RenderElement
+    })
+    // The engine insists on drawing this dialog itself, so the test only reads what reached it.
+    await $.ui
+      .mount({ plugin: 'folio', surface: 'terminal', component: 'AskUserQuestion', props: { tool: 'AskUserQuestion', questions } })
+      .then(ui => ui.unmount())
+      .catch(() => undefined)
+    expect((drawn[0] as { question: string }).question).toBe('Which library should we use for dates?')
+  })
+})
+
+describe('needs you', () => {
+  test('a permission question open for 3 seconds badges the workspace, and goes when it is settled', async ($, on) => {
+    const ran: string[][] = []
+    const clock = mock.clock(on, { now: 1000 })
+    on('ui.status', () => ({ value: undefined }))
+    mock.env(on, { HOME: '/home', CMUX_BUNDLED_CLI_PATH: '/cmux', CMUX_WORKSPACE_ID: 'W' })
+    on('command.register', () => ({ value: { command: 'folio' } }))
+    on('session.id', () => ({ value: 's1' }))
+    on('session.start', ($, e) => ({ cwd: e.cwd }))
+    on('process.run', ($, e) => {
+      ran.push([...e.argv])
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('tool.check', () => ({ decision: 'ask' }))
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as never)
+
+    await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' } } as never)
+    await clock.advance(1000)
+    expect(ran.some(argv => argv[1] === 'notify')).toBe(false)
+    await clock.advance(2500)
+    expect(ran.find(argv => argv[1] === 'notify')).toContain('allow Bash?')
+
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'y', command: 'rm -rf build' } as never)
+    expect(ran.some(argv => argv[1] === 'clear-notifications')).toBe(true)
   })
 })

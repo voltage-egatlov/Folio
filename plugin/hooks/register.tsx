@@ -15,6 +15,16 @@ import {
   parseSummary,
 } from './prose'
 import { AWAY_KEEP_MS, pickAway, readerPage, sinceYouLeft, taskProgress } from './reader'
+import {
+  cardLine,
+  cleanQuestions,
+  jobStatus,
+  jobsPill,
+  parseTaskNotification,
+  questionsMarkdown,
+  stateStatus,
+} from './sessions'
+import type { Job } from './sessions'
 import type { Task } from './reader'
 
 // Folio: the Folio requirements Claude Code's own plugin API can meet.
@@ -23,7 +33,8 @@ import type { Task } from './reader'
 // R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar ·
 // R7 compaction summaries rewritten as a short brief in the reader ·
 // R8 hook-error dumps folded to one line each · S3 "since you left" marker ·
-// I2 long pastes folded · I3 one-click copy of a reply or its code.
+// I2 long pastes folded · I3 one-click copy of a reply or its code ·
+// S4 background jobs · S1 sidebar card · S5 "needs you" badge · I6 cleaner choice prompts.
 
 const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
 const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
@@ -37,6 +48,19 @@ const DUPLICATE_WINDOW_MS = 15_000
 const AWAY_MS = 10 * 60_000
 // Reply blocks this long, or with code, get copy buttons.
 const COPY_FROM_CHARS = 300
+// A permission question still open after this long is waiting on the person, not auto mode.
+const NEEDS_YOU_AFTER_MS = 3000
+// Finished background jobs stay in the tray this long.
+const JOB_KEEP_MS = 30 * 60_000
+
+// Status pill colors (Catppuccin): working, waiting, needs you, stopped on an error.
+const TONES = {
+  working: ['--color', '#a6e3a1', '--icon', 'sparkle'],
+  waiting: ['--color', '#89b4fa'],
+  needs: ['--color', '#f9e2af', '--icon', 'bell', '--priority', '100'],
+  error: ['--color', '#f38ba8'],
+} as const
+type Tone = keyof typeof TONES
 
 const SUMMARY_SYSTEM = `You describe one code edit for a product owner who never reads code.
 Reply with exactly three lines, plain everyday words, no code, no markdown:
@@ -68,6 +92,12 @@ let brief = ''
 let briefIsNew = false
 // Where this session's "since you left" record is saved: `away:<cwd>:<session id>`.
 let awayKey: string | undefined
+let jobs: Job[] = []
+let asking = ''
+let sessionCwd = ''
+let lastCard = ''
+let isNeedingYou = false
+let checkToken = 0
 
 /** Runs one cmux command for this workspace; resolves its output, or undefined outside cmux or on failure. */
 async function runCmux($: EngineInterface, args: string[]): Promise<string | undefined> {
@@ -77,12 +107,68 @@ async function runCmux($: EngineInterface, args: string[]): Promise<string | und
 }
 
 /** Shows what Claude is doing in the status line and, inside cmux, the sidebar. */
-function setStatus($: EngineInterface, text: string | undefined) {
+function setStatus($: EngineInterface, text: string | undefined, tone: Tone = 'working') {
+  // While a question waits on the person, only clearing it changes the pill.
+  if (isNeedingYou && tone !== 'needs') return
   $.ui.status(text)
   const label = text ?? 'Idle'
-  if (label === lastStatus) return
-  lastStatus = label
-  void runCmux($, ['set-status', 'folio', label, '--workspace', cmuxWorkspace ?? ''])
+  if (`${tone}:${label}` === lastStatus) return
+  lastStatus = `${tone}:${label}`
+  void runCmux($, ['set-status', 'folio', label, ...TONES[tone], '--workspace', cmuxWorkspace ?? ''])
+}
+
+/** Flags the session as waiting on the person: a yellow pill and a cmux badge, no desktop banner. */
+function needsYou($: EngineInterface, what: string) {
+  isNeedingYou = true
+  setStatus($, `Needs you: ${clip(what, 60)}`, 'needs')
+  void runCmux($, ['notify', '--title', 'Claude needs you', '--body', what, '--desktop', 'false', '--workspace', cmuxWorkspace ?? ''])
+}
+
+function clearNeedsYou($: EngineInterface) {
+  checkToken += 1
+  if (!isNeedingYou) return
+  isNeedingYou = false
+  void runCmux($, ['clear-notifications', '--workspace', cmuxWorkspace ?? ''])
+  setStatus($, 'Working…')
+}
+
+/** The workspace's description line in the cmux sidebar: project · branch · session-state status. */
+async function syncCard($: EngineInterface) {
+  if (!cmuxCli || !sessionCwd) return
+  const git = await $.process
+    .run(['git', 'rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'], { cwd: sessionCwd, timeoutMs: 3000 })
+    .catch(() => undefined)
+  const [root, branch] = git?.exitCode === 0 ? git.stdout.trim().split('\n') : [sessionCwd, undefined]
+  const state = await $.fs.read(`${root ?? sessionCwd}/.claude/session-state.md`).catch(() => '')
+  const line = cardLine(root ?? sessionCwd, branch, stateStatus(state))
+  if (line === lastCard) return
+  lastCard = line
+  await runCmux($, ['workspace-action', '--action', 'set-description', '--description', line, '--workspace', cmuxWorkspace ?? ''])
+}
+
+/** Background jobs changed: the sidebar pill and the reader follow. */
+function syncJobs($: EngineInterface) {
+  const pill = jobsPill(jobs)
+  const failed = jobs.some(job => job.status === 'failed')
+  void runCmux(
+    $,
+    pill
+      ? ['set-status', 'folio-jobs', pill, '--icon', 'hammer', '--color', failed ? '#f38ba8' : '#fab387', '--workspace', cmuxWorkspace ?? '']
+      : ['clear-status', 'folio-jobs', '--workspace', cmuxWorkspace ?? ''],
+  )
+  scheduleReader($)
+}
+
+async function startJob($: EngineInterface, job: Omit<Job, 'status' | 'startedAt'>) {
+  jobs = [...jobs.filter(j => j.id !== job.id), { ...job, status: 'running', startedAt: await $.clock.now() }]
+  syncJobs($)
+}
+
+async function finishJob($: EngineInterface, id: string, status: Job['status']) {
+  if (!jobs.some(job => job.id === id && job.status === 'running')) return
+  const now = await $.clock.now()
+  jobs = jobs.map(job => (job.id === id ? { ...job, status, endedAt: now } : job))
+  syncJobs($)
 }
 
 /** Rewrites the reader page and, when its pane is open, reloads it. */
@@ -155,7 +241,16 @@ async function refreshReader($: EngineInterface) {
     hour: 'numeric',
     minute: '2-digit',
   })
-  const page = readerPage({ reply: lastReply, tasks, stamp, brief: { text: brief, isNew: briefIsNew }, away: await awayLines($) })
+  const page = readerPage({
+    reply: lastReply,
+    tasks,
+    stamp,
+    brief: { text: brief, isNew: briefIsNew },
+    away: await awayLines($),
+    jobs,
+    now: await $.clock.now(),
+    asking,
+  })
   await $.fs.write(readerPath, page).catch(() => undefined)
   if (!readerSurface) return
   const reloaded = await runCmux($, ['browser', '--surface', readerSurface, 'reload'])
@@ -282,6 +377,8 @@ export const register: Register = on => {
     readerPath = home && cmuxWorkspace ? `${home}/.claude/folio/reader-${cmuxWorkspace}.html` : undefined
     if (readerPath) $.clock.after(1, () => void restoreReader($).catch(() => undefined))
     awayKey = `away:${e.cwd}:${await $.session.id()}`
+    sessionCwd = e.cwd
+    $.clock.after(1, () => void syncCard($).catch(() => undefined))
     $.clock.after(1, () => void restoreAway($, e.cwd).catch(() => undefined))
     await $.command.register({
       name: 'folio',
@@ -311,6 +408,10 @@ export const register: Register = on => {
 
   // ---- I5: duplicate-send guard ------------------------------------------
   on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') {
+      const ended = parseTaskNotification(e.text)
+      if (ended) await finishJob($, ended.id, ended.status)
+    }
     if (e.origin.kind === 'composer') {
       const now = await $.clock.now()
       const isRepeat = e.text.trim() !== '' && e.text === lastPrompt.text && now - lastPrompt.at < DUPLICATE_WINDOW_MS
@@ -325,6 +426,9 @@ export const register: Register = on => {
       setStatus($, 'Working…')
       // A finished task list is cleared when the next piece of work starts.
       if (tasks.length && tasks.every(task => task.status === 'completed')) await changeTasks($, () => [])
+      const before = jobs.length
+      jobs = jobs.filter(job => job.status === 'running' || now - (job.endedAt ?? now) < JOB_KEEP_MS)
+      if (jobs.length !== before) syncJobs($)
     }
 
     return next(e)
@@ -344,15 +448,70 @@ export const register: Register = on => {
             : e.tool === 'Agent'
               ? 'Running a helper agent'
               : clip(String(e.tool).replace(/^mcp__[^_]+__/, ''), 40)
-    setStatus($, doing)
+    if (e.tool !== 'AskUserQuestion') setStatus($, doing)
 
-    return next(e)
+    const ran = await next(e)
+    // The call ran or was refused, so any permission question about it is settled.
+    clearNeedsYou($)
+    return ran
+  })
+
+  // ---- S5: a permission question left open is waiting on the person ----------
+  on('tool.check', async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.decision === 'ask') {
+      const token = (checkToken += 1)
+      const tool = String(e.tool).replace(/^mcp__[^_]+__/, '')
+      $.clock.after(NEEDS_YOU_AFTER_MS, () => {
+        if (token === checkToken) needsYou($, `allow ${tool}?`)
+      })
+    }
+    return ran
+  })
+
+  // ---- S5/I6: Claude's choice questions --------------------------------------
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const questions = (e as unknown as { questions?: unknown[] }).questions ?? []
+    asking = questionsMarkdown(cleanQuestions(questions))
+    needsYou($, (questions[0] as { question?: string } | undefined)?.question ?? 'a question')
+    scheduleReader($)
+    try {
+      return await next(e)
+    } finally {
+      asking = ''
+      clearNeedsYou($)
+      scheduleReader($)
+    }
+  })
+
+  on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) =>
+    next({ ...e, props: { ...e.props, questions: cleanQuestions(e.props.questions) } }),
+  )
+
+  // ---- S4: background jobs ---------------------------------------------------
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    const id = (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId
+    if (id) await startJob($, { id, kind: 'shell', label: clip(e.description ?? e.command, 60) })
+    return ran
+  })
+
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const ran = await next(e)
+    const result = ran.result as { agentId?: string; status?: string } | undefined
+    const id = result?.agentId
+    if (result?.status === 'async_launched' && id) await startJob($, { id, kind: 'agent', label: clip(e.description, 60) })
+    return ran
   })
 
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
     const seconds = turnStartedAt ? Math.round(((await $.clock.now()) - turnStartedAt) / 1000) : 0
-    setStatus($, seconds ? `Done · ${seconds}s · waiting for you` : 'Waiting for you')
-    if (e.agentId === undefined && e.answer.trim()) {
+    if (e.reason === 'error') setStatus($, 'Stopped on an error', 'error')
+    else if (e.isAborted) setStatus($, 'Stopped · waiting for you', 'waiting')
+    else setStatus($, seconds ? `Done · ${seconds}s · waiting for you` : 'Waiting for you', 'waiting')
+    void syncCard($).catch(() => undefined)
+    if (e.answer.trim()) {
       lastReply = e.answer
       const now = await $.clock.now()
       await changeAway($, log => (log ? { ...log, replies: log.replies + 1, finishedAt: now, lastReply: e.answer } : log))
@@ -511,6 +670,8 @@ export const register: Register = on => {
 
   // ---- I2: a long paste folds to its first and last lines --------------------
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    // A background task's notification row: its job is over.
+    if (e.props.task?.id) await finishJob($, e.props.task.id, jobStatus(e.props.task.status))
     if (e.props.isExpanded || e.props.origin.kind !== 'composer') return next(e)
     const fold = foldPaste(e.props.text)
     if (!fold) return next(e)
