@@ -9,7 +9,8 @@ import type { Task } from './reader'
 // Folio: the Folio requirements Claude Code's own plugin API can meet.
 // R2/R3 capped, indented replies · R9 change cards · R6 folded logs ·
 // S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard ·
-// R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar.
+// R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar ·
+// R7 compaction summaries rewritten as a short brief in the reader.
 
 const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
 const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
@@ -25,6 +26,14 @@ For: what this file is for (max 12 words)
 Changed: what was added, removed or changed — name each function, type, setting or endpoint, its inputs, what it returns or does, and side effects like database writes, network calls or UI changes (max 40 words)
 Means: how the app now behaves differently for its users, what else could break, and anything the owner must do (migration, env var, redeploy, manual test); say "nothing to do" if so (max 35 words)`
 
+const BRIEF_SYSTEM = `You rewrite a coding session's compaction summary as a short brief for its owner, who never reads code.
+Plain everyday words, short sentences, no code, no file paths beyond a bare file name, no headings.
+Write at most 180 words as four short paragraphs, each starting with its label in bold:
+**Where things stand.** what the project is and what the session was doing
+**Done.** what was finished
+**Next.** the one or two steps that come next
+**Needs you.** decisions or actions waiting on the owner; "Nothing right now." if none`
+
 // Module variables reset on reload; none of them is drawn from.
 let cmuxCli: string | undefined
 let cmuxWorkspace: string | undefined
@@ -36,6 +45,8 @@ let readerSurface: string | undefined
 let lastReply = ''
 let tasks: Task[] = []
 let lastProgress = ''
+let brief = ''
+let briefIsNew = false
 
 /** Runs one cmux command for this workspace; resolves its output, or undefined outside cmux or on failure. */
 async function runCmux($: EngineInterface, args: string[]): Promise<string | undefined> {
@@ -61,7 +72,8 @@ async function refreshReader($: EngineInterface) {
     hour: 'numeric',
     minute: '2-digit',
   })
-  await $.fs.write(readerPath, readerPage({ reply: lastReply, tasks, stamp })).catch(() => undefined)
+  const page = readerPage({ reply: lastReply, tasks, stamp, brief: { text: brief, isNew: briefIsNew } })
+  await $.fs.write(readerPath, page).catch(() => undefined)
   if (!readerSurface) return
   const reloaded = await runCmux($, ['browser', '--surface', readerSurface, 'reload'])
   // The pane was closed by hand: stop reloading it.
@@ -103,11 +115,35 @@ async function changeTasks($: EngineInterface, change: (current: Task[]) => Task
 async function restoreReader($: EngineInterface) {
   const tree = await runCmux($, ['tree', '--workspace', cmuxWorkspace ?? ''])
   readerSurface = /surface (surface:\d+) \[browser\] "Folio reader"/.exec(tree ?? '')?.[1]
+  brief = await $.fs.read(briefPathFor(readerPath ?? '')).catch(() => '')
   const messages = await $.session.messages()
   const reply = messages.findLast(message => message.role === 'assistant' && message.text.trim() !== '')
   if (!reply) return
   lastReply = reply.text
   await refreshReader($)
+}
+
+/** Where the brief is kept, beside the reader page, so it outlives a reload. */
+function briefPathFor(pagePath: string): string {
+  return pagePath.replace(/\.html$/, '-brief.md')
+}
+
+/** Rewrites a compaction summary as a short brief, shows it in the reader, and opens the reader on a manual /compact. */
+async function writeBrief($: EngineInterface, summary: string, isManual: boolean) {
+  const answer = await $.model.complete({
+    model: 'haiku',
+    system: BRIEF_SYSTEM,
+    prompt: clip(summary, 30_000),
+    maxTokens: 700,
+    effort: 'low',
+    timeoutMs: 60_000,
+  })
+  if (!answer.isAnswered || !answer.text.trim()) return
+  brief = answer.text.trim()
+  briefIsNew = true
+  if (readerPath) await $.fs.write(briefPathFor(readerPath), brief).catch(() => undefined)
+  if (isManual && !readerSurface) await toggleReader($)
+  else await refreshReader($)
 }
 
 /** Opens the reader as a split beside the terminal, or closes it if open. */
@@ -162,7 +198,7 @@ export const register: Register = on => {
     if (readerPath) $.clock.after(1, () => void restoreReader($).catch(() => undefined))
     await $.command.register({
       name: 'folio',
-      description: 'Folio: "/folio reader" opens the serif reader; "/folio code" or "/folio logs" shows raw diffs or full logs',
+      description: 'Folio: "/folio reader" opens the serif reader, "/folio brief" shows the last compaction brief; "/folio code" or "/folio logs" shows raw diffs or full logs',
     })
 
     return next(e)
@@ -179,7 +215,10 @@ export const register: Register = on => {
       return { text: (await read($, showLogs)) ? 'Showing full logs.' : 'Folding long logs.' }
     }
     if (what === 'reader') return { text: await toggleReader($) }
-    return { text: 'Use "/folio reader" for the serif reader, "/folio code" for code diffs, or "/folio logs" for full logs.' }
+    if (what === 'brief') return { text: brief || 'No brief yet: one is written after the next /compact.' }
+    return {
+      text: 'Use "/folio reader" for the serif reader, "/folio brief" for the last compaction brief, "/folio code" for code diffs, or "/folio logs" for full logs.',
+    }
   })
 
   // ---- I5: duplicate-send guard ------------------------------------------
@@ -191,6 +230,7 @@ export const register: Register = on => {
       lastPrompt = isRepeat ? { text: '', at: 0 } : { text: e.text, at: now }
       if (isRepeat) return { drop: 'Folio: that was the same message twice in a row, so it was skipped. Send it again to force it.' }
       turnStartedAt = now
+      briefIsNew = false
       setStatus($, 'Working…')
       // A finished task list is cleared when the next piece of work starts.
       if (tasks.length && tasks.every(task => task.status === 'completed')) await changeTasks($, () => [])
@@ -248,6 +288,17 @@ export const register: Register = on => {
           : `Diff:\n${(result?.structuredPatch ?? []).flatMap(h => h.lines).join('\n')}`
       await startCard($, e.tool_use_id, e.file_path, ran.result, change)
     }
+    return ran
+  })
+
+  // ---- R7: compaction summaries as a short brief in the reader ---------------
+  on('session.compact', async ($, e, next) => {
+    const ran = await next(e)
+    if (e.agentId !== undefined || e.trigger === 'precompute' || !ran.messages) return ran
+    const summary = ran.messages.find(message => message.role === 'user')?.text ?? ''
+    const isManual = e.trigger === 'manual'
+    // A timer, so the compaction isn't held up waiting on the brief.
+    if (summary.trim()) $.clock.after(1, () => void writeBrief($, summary, isManual).catch(() => undefined))
     return ran
   })
 

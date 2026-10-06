@@ -109,12 +109,23 @@ export function taskProgress(tasks: readonly Task[]): { done: number; total: num
 
 const MARKS = { completed: '✓', in_progress: '▸', pending: '○' } as const
 
-/** The whole reader page: the task tray, then the last reply, typeset. */
-export function readerPage(input: { reply: string; tasks: readonly Task[]; stamp: string }): string {
+/**
+ * The whole reader page: the task tray, the brief from the last compaction
+ * (open while new, folded after), then the last reply, typeset.
+ */
+export function readerPage(input: {
+  reply: string
+  tasks: readonly Task[]
+  stamp: string
+  brief?: { text: string; isNew: boolean }
+}): string {
   const tray = input.tasks.length
     ? `<section class="tray"><div class="label">Tasks · ${taskProgress(input.tasks)?.done ?? 0} of ${input.tasks.length} done</div><ul>${input.tasks
         .map(task => `<li class="${task.status}"><span>${MARKS[task.status]}</span>${escape(task.subject)}</li>`)
         .join('')}</ul></section>`
+    : ''
+  const brief = input.brief?.text.trim()
+    ? `<details class="brief"${input.brief.isNew ? ' open' : ''}><summary>Where we are · from the last compaction</summary>${markdownToHtml(input.brief.text)}</details>`
     : ''
   const body = input.reply.trim() ? markdownToHtml(input.reply) : '<p class="empty">Claude’s next reply will appear here.</p>'
 
@@ -141,10 +152,13 @@ a { color: var(--accent); }
 .tray li span { display: inline-block; width: 1.4em; color: var(--dim); }
 .tray li.completed { color: var(--dim); text-decoration: line-through; }
 .tray li.in_progress { color: var(--accent); }
+.brief { border-left: 2px solid var(--accent); padding: 4px 0 4px 18px; margin-bottom: 32px; }
+.brief summary { color: var(--dim); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; margin-bottom: 10px; }
 </style></head>
 <body><main>
 <div class="stamp">${escape(input.stamp)}</div>
 ${tray}
+${brief}
 ${body}
 </main></body></html>
 `

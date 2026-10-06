@@ -56,8 +56,9 @@ much of this without a separate app. Running inside cmux, v0.1 delivers:
 | R1 (v0.2) | `/folio reader` opens a cmux browser split beside the terminal showing the last reply typeset in Times New Roman (34em measure, first-line indents). The page is `~/.claude/folio/reader-<workspace>.html`, rewritten and reloaded after every reply |
 | S4 (v0.2) | Claude's own task list (TodoWrite / TaskCreate / TaskUpdate) shows as a tray at the top of the reader page |
 | S2 (v0.2) | The same task list drives the cmux sidebar progress bar: done/total, labelled with the task in hand; cleared when all are done |
+| R7 (v0.3) | After a compaction, Haiku rewrites the 12–18K-char summary as a ≤180-word brief (Where things stand / Done / Next / Needs you). It sits at the top of the reader, open until the next prompt, then folded; a manual `/compact` opens the reader. `/folio brief` prints it. Kept beside the page as `reader-<workspace>-brief.md` |
 
-Still open: R7, R8, S3, S6, I1–I3. R1 no longer needs the separate app:
+Still open: R8, S3, S6, I1–I3. R1 no longer needs the separate app:
 cmux's browser pane gives full CSS typography beside the terminal.
 
 Findings from building v0.2:

@@ -156,6 +156,15 @@ describe('reader page', () => {
     expect(page).toContain('<p>Hello.</p>')
   })
 
+  test('shows a new compaction brief open, and folds it once read', async () => {
+    const fresh = readerPage({ reply: '', tasks: [], stamp: '', brief: { text: '**Done.** The reader.', isNew: true } })
+    expect(fresh).toContain('<details class="brief" open>')
+    expect(fresh).toContain('<p><strong>Done.</strong> The reader.</p>')
+    const read = readerPage({ reply: '', tasks: [], stamp: '', brief: { text: 'x', isNew: false } })
+    expect(read).toContain('<details class="brief">')
+    expect(readerPage({ reply: '', tasks: [], stamp: '' })).not.toContain('<details')
+  })
+
   test('progress names the task in hand', async () => {
     expect(taskProgress([])).toBeUndefined()
     expect(
