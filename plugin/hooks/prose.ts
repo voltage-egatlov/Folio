@@ -70,3 +70,36 @@ export function baseName(path: string): string {
 export function clip(text: string, max: number): string {
   return text.length <= max ? text : text.slice(0, max - 1) + '…'
 }
+
+// "PreCompact [$HOME/.claude/hooks/session-state.sh precompact] failed: <reason>"
+const HOOK_FAILURE = /^(\w+) \[(.+?)\] failed: ?(.*)$/
+const ANSI = /\u001b\[[0-9;]*m/g
+
+/**
+ * Folds each hook failure in a block of command output — its first line plus
+ * the dump that follows, up to the next failure — into one short line.
+ * `errors` keeps each failure in full, for `/folio hooks`.
+ */
+export function foldHookErrors(text: string): { text: string; errors: string[] } {
+  const kept: string[] = []
+  const errors: string[] = []
+  let current: string[] | undefined
+
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(ANSI, '')
+    const failure = HOOK_FAILURE.exec(line.trim())
+    if (failure) {
+      if (current) errors.push(current.join('\n'))
+      current = [line]
+      const script = baseName((failure[2] ?? '').split(' ')[0] ?? '')
+      const reason = (failure[3] ?? '').split(/ — |: expected/)[0] ?? ''
+      kept.push(`⚠ ${failure[1]} hook (${script}) failed: ${clip(reason, 70)}`)
+      continue
+    }
+    if (current) current.push(line)
+    else kept.push(raw)
+  }
+  if (current) errors.push(current.join('\n'))
+  if (errors.length) kept.push('"/folio hooks" shows the full error')
+  return { text: kept.join('\n'), errors }
+}

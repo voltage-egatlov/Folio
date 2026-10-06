@@ -2,7 +2,7 @@ import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Card } from '../types'
-import { MEASURE, baseName, clip, countChanges, indentParagraphs, parseSummary } from './prose'
+import { MEASURE, baseName, clip, countChanges, foldHookErrors, indentParagraphs, parseSummary } from './prose'
 import { readerPage, taskProgress } from './reader'
 import type { Task } from './reader'
 
@@ -10,7 +10,8 @@ import type { Task } from './reader'
 // R2/R3 capped, indented replies · R9 change cards · R6 folded logs ·
 // S1/S2 live status (cmux sidebar too) · I5 duplicate-send guard ·
 // R1 serif reader pane and S4 task tray (cmux browser split) · S2 progress bar ·
-// R7 compaction summaries rewritten as a short brief in the reader.
+// R7 compaction summaries rewritten as a short brief in the reader ·
+// R8 hook-error dumps folded to one line each.
 
 const cards = atom({ plugin: 'folio', key: 'cards' } as const, null)
 const showCode = atom({ plugin: 'folio', key: 'showCode' } as const, false)
@@ -38,6 +39,7 @@ Write at most 180 words as four short paragraphs, each starting with its label i
 let cmuxCli: string | undefined
 let cmuxWorkspace: string | undefined
 let lastStatus = ''
+let hookErrors: string[] = []
 let turnStartedAt = 0
 let lastPrompt = { text: '', at: 0 }
 let readerPath: string | undefined
@@ -216,8 +218,9 @@ export const register: Register = on => {
     }
     if (what === 'reader') return { text: await toggleReader($) }
     if (what === 'brief') return { text: brief || 'No brief yet: one is written after the next /compact.' }
+    if (what === 'hooks') return { text: hookErrors.length ? hookErrors.join('\n\n') : 'No hook errors folded this session.' }
     return {
-      text: 'Use "/folio reader" for the serif reader, "/folio brief" for the last compaction brief, "/folio code" for code diffs, or "/folio logs" for full logs.',
+      text: 'Use "/folio reader" for the serif reader, "/folio brief" for the last compaction brief, "/folio hooks" for the last hook errors in full, "/folio code" for code diffs, or "/folio logs" for full logs.',
     }
   })
 
@@ -384,6 +387,15 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  // ---- R8: a hook's error dump folds to one line ------------------------
+  on('ui.render', { component: 'CommandOutput' }, async ($, e, next) => {
+    if (e.props.command === 'folio') return next(e)
+    const folded = foldHookErrors(e.props.text)
+    if (!folded.errors.length) return next(e)
+    hookErrors = folded.errors
+    return next({ ...e, props: { ...e.props, text: folded.text } })
   })
 
   // ---- R2/R3: replies at a reading measure, with indented paragraphs --------

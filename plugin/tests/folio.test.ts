@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import type { RenderElement } from 'claude-code'
 
-import { countChanges, indentParagraphs, parseSummary } from '../hooks/prose'
+import { countChanges, foldHookErrors, indentParagraphs, parseSummary } from '../hooks/prose'
 import { markdownToHtml, readerPage, taskProgress } from '../hooks/reader'
 
 const EM3 = '   '
@@ -173,5 +173,48 @@ describe('reader page', () => {
         { id: '2', subject: 'B', status: 'in_progress', activeForm: 'Doing B' },
       ]),
     ).toEqual({ done: 1, total: 2, label: 'Doing B' })
+  })
+})
+
+describe('hook errors', () => {
+  const dump = [
+    'Compacted (ctrl+o to see full summary)',
+    '\u001b[2mPreCompact [$HOME/.claude/hooks/session-state.sh precompact] failed: Hook JSON output validation failed — hookSpecificOutput.hookEventName: expected one of "PreToolUse"\u001b[22m',
+    'The hook\'s output was: {',
+    '  "hookSpecificOutput": {}',
+    '}',
+    'PostCompact [$HOME/.claude/hooks/session-state.sh postcompact] failed: Hook JSON output validation failed — more',
+    'Expected schema: {}',
+  ].join('\n')
+
+  test('folds each failure to one line and keeps the rest', async () => {
+    const out = foldHookErrors(dump)
+    expect(out.errors.length).toBe(2)
+    expect(out.text).toBe(
+      [
+        'Compacted (ctrl+o to see full summary)',
+        '⚠ PreCompact hook (session-state.sh) failed: Hook JSON output validation failed',
+        '⚠ PostCompact hook (session-state.sh) failed: Hook JSON output validation failed',
+        '"/folio hooks" shows the full error',
+      ].join('\n'),
+    )
+    expect(out.errors[1]).toContain('Expected schema')
+    expect(foldHookErrors('all fine').errors.length).toBe(0)
+  })
+
+  test('command output is redrawn folded', async ($, on) => {
+    on('ui.render', ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return h(Text, {}, (e.props as { text: string }).text) as RenderElement
+    })
+    const ui = await $.ui.mount({
+      plugin: 'folio',
+      surface: 'terminal',
+      component: 'CommandOutput',
+      props: { command: 'compact', args: '', text: dump, isErrored: false },
+    })
+    expect(await ui.find({ text: /PreCompact hook \(session-state.sh\) failed/ })).toBeDefined()
+    expect(await ui.find({ text: /Expected schema/ })).toBeUndefined()
+    await ui.unmount()
   })
 })
