@@ -1,0 +1,12 @@
+{
+  "name": "folio",
+  "description": "Folio, a reading-first plugin for Claude Code",
+  "owner": { "name": "Tej Chhabra" },
+  "plugins": [
+    {
+      "name": "folio",
+      "source": "./plugin",
+      "description": "Readable replies, a serif reader pane, and plain-language change cards instead of diffs"
+    }
+  ]
+}
